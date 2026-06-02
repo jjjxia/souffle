@@ -1094,6 +1094,34 @@ TEST(Transformers, MagicSetKeepsPlanWhenStatisticsShowBenefit) {
     EXPECT_EQ(nullptr, program.getRelation(qn("R")));
 }
 
+TEST(Transformers, MagicSetKeepsPlanWhenConstantEqualityBoundsDemandField) {
+    Global glb;
+    glb.config().set("magic-transform", "*");
+    ErrorReport errorReport;
+    DebugReport debugReport(glb);
+    Own<TranslationUnit> tu = ParserDriver::parseTranslationUnit(glb,
+            R"(
+                .pragma "magic-cardinality" "Demand=1,Edge=100,R=100"
+
+                .decl Demand(X:number)
+                .decl Edge(X:number, Z:number)
+                .decl R(X:number, Z:number)
+                .decl Query(Z:number)
+
+                R(X, Z) :- Edge(X, Z).
+                Query(Z) :- Demand(X), R(X, Z), Z = 1.
+                .output Query
+            )",
+            errorReport, debugReport);
+
+    mk<MagicSetTransformer>()->apply(*tu);
+    const auto& program = tu->getProgram();
+
+    EXPECT_NE(nullptr, program.getRelation(qn("R.{bb}")));
+    EXPECT_NE(nullptr, program.getRelation(qn("@magic.R.{bb}")));
+    EXPECT_EQ(nullptr, program.getRelation(qn("R")));
+}
+
 TEST(Transformers, MagicSetFallsBackWhenRecursiveDemandPlanCannotBeEstimated) {
     Global glb;
     glb.config().set("magic-transform", "*");

@@ -493,6 +493,94 @@ TEST(Transformers, MagicSetSipsPlanPreservesLeftPrefix) {
     EXPECT_EQ("B(Y,Z)", toString(*steps[2].predecessors[1]));
 }
 
+TEST(Transformers, MagicSetSipsPlanPrefersBoundAtoms) {
+    Global glb;
+    ErrorReport errorReport;
+    DebugReport debugReport(glb);
+    Own<TranslationUnit> tu = ParserDriver::parseTranslationUnit(glb,
+            R"(
+                .decl Small(Z:number)
+                .decl Big(X:number, Z:number)
+                .decl R(X:number, Z:number)
+
+                R(X, Z) :- Small(Z), Big(X, Z).
+            )",
+            errorReport, debugReport);
+
+    const auto* clause = tu->getProgram().getClauses(qn("R"))[0];
+    const auto plan = MagicSetSipsPlan::createBindingAware(*clause, "bf");
+    const auto& steps = plan.getSteps();
+
+    ASSERT_TRUE(steps.size() == 2);
+    EXPECT_EQ("Big(X,Z)", toString(*steps[0].atom));
+    EXPECT_EQ("Small(Z)", toString(*steps[1].atom));
+}
+
+TEST(Transformers, MagicSetAvoidsCartesianDemandForPartiallyBoundAtom) {
+    Global glb;
+    glb.config().set("magic-transform", "*");
+    ErrorReport errorReport;
+    DebugReport debugReport(glb);
+    Own<TranslationUnit> tu = ParserDriver::parseTranslationUnit(glb,
+            R"(
+                .decl Demand(X:number)
+                .decl Small(Z:number)
+                .decl Edge(X:number, Z:number)
+                .decl Big(X:number, Z:number)
+                .decl R(X:number, Z:number)
+                .decl Query(Z:number)
+
+                Demand(1).
+                Small(2).
+                Edge(1, 2).
+                Big(X, Z) :- Edge(X, Z).
+                R(X, Z) :- Small(Z), Big(X, Z).
+                Query(Z) :- Demand(X), R(X, Z).
+                .output Query
+            )",
+            errorReport, debugReport);
+
+    mk<MagicSetTransformer>()->apply(*tu);
+    const auto& program = tu->getProgram();
+
+    EXPECT_NE(nullptr, program.getRelation(qn("Big.{bf}")));
+    EXPECT_EQ(nullptr, program.getRelation(qn("Big.{bb}")));
+}
+
+TEST(Transformers, MagicSetAvoidsCartesianDemandForInitiallyFreeRule) {
+    Global glb;
+    glb.config().set("magic-transform", "*");
+    ErrorReport errorReport;
+    DebugReport debugReport(glb);
+    Own<TranslationUnit> tu = ParserDriver::parseTranslationUnit(glb,
+            R"(
+                .decl Candidate(X:number)
+                .decl Source(A:number, B:number, X:number)
+                .decl Mul(A:number, B:number, X:number)
+                .decl Prod(X:number)
+                .decl Query(X:number)
+
+                Candidate(1).
+                Candidate(2).
+                Source(1, 2, 3).
+                Mul(A, B, X) :- Source(A, B, X).
+                Prod(X) :- Candidate(A), Candidate(B), Mul(A, B, X).
+                Query(X) :- Prod(X).
+                .output Query
+            )",
+            errorReport, debugReport);
+
+    mk<MagicSetTransformer>()->apply(*tu);
+    const auto& program = tu->getProgram();
+
+    EXPECT_NE(nullptr, program.getRelation(qn("Mul.{bff}")));
+    EXPECT_EQ(nullptr, program.getRelation(qn("Mul.{bbf}")));
+    const auto magicMulClauses = program.getClauses(qn("@magic.Mul.{bff}"));
+    ASSERT_TRUE(magicMulClauses.size() == 1);
+    EXPECT_EQ("@magic.Mul.{bff}(A) :- \n   @magic.Prod.{f}(),\n   Candidate(A).",
+            toString(*magicMulClauses[0]));
+}
+
 /**
  * Test the magic-set transformation on an example that covers all subtransformers, namely:
  *      (1) NormaliseDatabaseTransformer

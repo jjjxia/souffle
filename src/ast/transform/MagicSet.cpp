@@ -29,6 +29,7 @@
 #include "ast/TranslationUnit.h"
 #include "ast/UnnamedVariable.h"
 #include "ast/UserDefinedAggregator.h"
+#include "ast/Variable.h"
 #include "ast/analysis/IOType.h"
 #include "ast/analysis/PrecedenceGraph.h"
 #include "ast/analysis/SCCGraph.h"
@@ -64,6 +65,54 @@ MagicSetSipsPlan::MagicSetSipsPlan(const Clause& clause) {
             predecessors.push_back(atom);
         }
     }
+}
+
+MagicSetSipsPlan MagicSetSipsPlan::createBindingAware(
+        const Clause& clause, const std::string& headAdornment) {
+    MagicSetSipsPlan plan;
+    BindingStore variableBindings(&clause);
+
+    const auto& headArgs = clause.getHead()->getArguments();
+    assert((headAdornment == "" || headArgs.size() == headAdornment.length()) &&
+            "adornment marker should correspond to head atom variables");
+    for (std::size_t i = 0; i < headAdornment.length(); i++) {
+        if (headAdornment[i] != 'b') continue;
+        const auto* var = as<ast::Variable>(headArgs[i]);
+        assert(var != nullptr && "expected only variables in head");
+        variableBindings.bindVariableWeakly(var->getName());
+    }
+
+    auto remainingAtoms = getBodyLiterals<Atom>(clause);
+    std::vector<const Atom*> orderedAtoms;
+    while (!remainingAtoms.empty()) {
+        auto getBoundRatio = [&](const Atom* atom) {
+            const auto arity = atom->getArguments().size();
+            if (arity == 0) return 1.0;
+            return static_cast<double>(variableBindings.numBoundArguments(atom)) / arity;
+        };
+        const auto best = std::max_element(remainingAtoms.begin(), remainingAtoms.end(),
+                [&](const Atom* lhs, const Atom* rhs) { return getBoundRatio(lhs) < getBoundRatio(rhs); });
+        const auto* atom = *best;
+        orderedAtoms.push_back(atom);
+        visit(*atom, [&](const ast::Variable& var) { variableBindings.bindVariableStrongly(var.getName()); });
+        remainingAtoms.erase(best);
+    }
+
+    std::size_t atomIndex = 0;
+    for (const auto* lit : clause.getBodyLiterals()) {
+        if (isA<Atom>(lit)) {
+            plan.orderedLiterals.push_back(orderedAtoms.at(atomIndex++));
+        } else {
+            plan.orderedLiterals.push_back(lit);
+        }
+    }
+
+    std::vector<const Atom*> predecessors;
+    for (const auto* atom : orderedAtoms) {
+        plan.steps.push_back({atom, predecessors});
+        predecessors.push_back(atom);
+    }
+    return plan;
 }
 
 UnorderedQualifiedNameSet MagicSetTransformer::getTriviallyIgnoredRelations(const TranslationUnit& tu) {
@@ -690,7 +739,7 @@ Own<Clause> AdornDatabaseTransformer::adornClause(const Clause* clause, const st
 
     // Add in adorned body literals
     VecOwn<Literal> adornedBodyLiterals;
-    const MagicSetSipsPlan sipsPlan(*clause);
+    const auto sipsPlan = MagicSetSipsPlan::createBindingAware(*clause, adornmentMarker);
     for (const auto* lit : sipsPlan.getOrderedLiterals()) {
         if (const auto* negation = as<Negation>(lit)) {
             // Negated atoms should not be adorned, but their clauses should be anyway

@@ -58,6 +58,14 @@ public:
 
     explicit MagicSetSipsPlan(const Clause& clause);
 
+    /**
+     * Construct a binding-aware plan for adornment.
+     *
+     * At each step, prefer atoms with the greatest ratio of currently bound
+     * arguments. Ties retain source order.
+     */
+    static MagicSetSipsPlan createBindingAware(const Clause& clause, const std::string& headAdornment);
+
     const std::vector<const Literal*>& getOrderedLiterals() const {
         return orderedLiterals;
     }
@@ -67,6 +75,8 @@ public:
     }
 
 private:
+    MagicSetSipsPlan() = default;
+
     std::vector<const Literal*> orderedLiterals;
     std::vector<Step> steps;
 };

@@ -56,6 +56,42 @@ using NegativeLabellingTransformer =
 using PositiveLabellingTransformer =
         MagicSetTransformer::LabelDatabaseTransformer::PositiveLabellingTransformer;
 
+std::optional<std::size_t> MagicSetSipsCostModel::getFactOnlyCardinalityUpperBound(
+        const QualifiedName& name) const {
+    const auto clauses = program.getClauses(name);
+    if (clauses.empty()) return std::nullopt;
+    if (!std::all_of(clauses.begin(), clauses.end(),
+                [](const Clause* clause) { return clause->getBodyLiterals().empty(); })) {
+        return std::nullopt;
+    }
+    return clauses.size();
+}
+
+MagicSetSipsCostModel::Estimate MagicSetSipsCostModel::estimate(
+        const Atom& atom, const BindingStore& bindings) const {
+    const auto arity = atom.getArity();
+    const auto numBound = bindings.numBoundArguments(&atom);
+    auto cardinalityUpperBound = getFactOnlyCardinalityUpperBound(atom.getQualifiedName());
+    if (arity == numBound) {
+        cardinalityUpperBound =
+                std::min(cardinalityUpperBound.value_or(1), static_cast<std::size_t>(1));
+    }
+    const auto boundRatio = arity == 0 ? 1.0 : static_cast<double>(numBound) / arity;
+    return {cardinalityUpperBound, boundRatio};
+}
+
+bool MagicSetSipsCostModel::isBetter(
+        const Atom& lhs, const Atom& rhs, const BindingStore& bindings) const {
+    const auto lhsEstimate = estimate(lhs, bindings);
+    const auto rhsEstimate = estimate(rhs, bindings);
+    if (lhsEstimate.cardinalityUpperBound != rhsEstimate.cardinalityUpperBound) {
+        if (!lhsEstimate.cardinalityUpperBound.has_value()) return false;
+        if (!rhsEstimate.cardinalityUpperBound.has_value()) return true;
+        return *lhsEstimate.cardinalityUpperBound < *rhsEstimate.cardinalityUpperBound;
+    }
+    return lhsEstimate.boundRatio > rhsEstimate.boundRatio;
+}
+
 MagicSetSipsPlan::MagicSetSipsPlan(const Clause& clause) {
     std::vector<const Atom*> predecessors;
     for (const auto* lit : clause.getBodyLiterals()) {
@@ -69,6 +105,17 @@ MagicSetSipsPlan::MagicSetSipsPlan(const Clause& clause) {
 
 MagicSetSipsPlan MagicSetSipsPlan::createBindingAware(
         const Clause& clause, const std::string& headAdornment) {
+    return create(clause, headAdornment, nullptr);
+}
+
+MagicSetSipsPlan MagicSetSipsPlan::createCostAware(
+        const Program& program, const Clause& clause, const std::string& headAdornment) {
+    const MagicSetSipsCostModel costModel(program);
+    return create(clause, headAdornment, &costModel);
+}
+
+MagicSetSipsPlan MagicSetSipsPlan::create(
+        const Clause& clause, const std::string& headAdornment, const MagicSetSipsCostModel* costModel) {
     MagicSetSipsPlan plan;
     BindingStore variableBindings(&clause);
 
@@ -90,8 +137,14 @@ MagicSetSipsPlan MagicSetSipsPlan::createBindingAware(
             if (arity == 0) return 1.0;
             return static_cast<double>(variableBindings.numBoundArguments(atom)) / arity;
         };
-        const auto best = std::max_element(remainingAtoms.begin(), remainingAtoms.end(),
-                [&](const Atom* lhs, const Atom* rhs) { return getBoundRatio(lhs) < getBoundRatio(rhs); });
+        auto isBetter = [&](const Atom* lhs, const Atom* rhs) {
+            if (costModel != nullptr) return costModel->isBetter(*lhs, *rhs, variableBindings);
+            return getBoundRatio(lhs) > getBoundRatio(rhs);
+        };
+        auto best = remainingAtoms.begin();
+        for (auto it = std::next(best); it != remainingAtoms.end(); ++it) {
+            if (isBetter(*it, *best)) best = it;
+        }
         const auto* atom = *best;
         orderedAtoms.push_back(atom);
         visit(*atom, [&](const ast::Variable& var) { variableBindings.bindVariableStrongly(var.getName()); });
@@ -791,7 +844,7 @@ Own<Clause> AdornDatabaseTransformer::adornClause(
 
     // Add in adorned body literals
     VecOwn<Literal> adornedBodyLiterals;
-    const auto sipsPlan = MagicSetSipsPlan::createBindingAware(*clause, adornmentMarker);
+    const auto sipsPlan = MagicSetSipsPlan::createCostAware(program, *clause, adornmentMarker);
     for (const auto* lit : sipsPlan.getOrderedLiterals()) {
         if (const auto* negation = as<Negation>(lit)) {
             // Negated atoms should not be adorned, but their clauses should be anyway

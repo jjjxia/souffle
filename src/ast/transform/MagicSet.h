@@ -28,6 +28,7 @@
 #include <cassert>
 #include <cstddef>
 #include <memory>
+#include <optional>
 #include <set>
 #include <string>
 #include <unordered_set>
@@ -35,11 +36,38 @@
 #include <vector>
 
 namespace souffle::ast {
+class BindingStore;
 class Program;
 class TranslationUnit;
 }  // namespace souffle::ast
 
 namespace souffle::ast::transform {
+
+/**
+ * Conservative cardinality estimates for one SIPS planning step.
+ *
+ * Unknown estimates deliberately remain unknown. The planner can use exact
+ * local facts and binding information without pretending that missing
+ * column-level statistics are available.
+ */
+class MagicSetSipsCostModel {
+public:
+    struct Estimate {
+        std::optional<std::size_t> cardinalityUpperBound;
+        double boundRatio;
+    };
+
+    explicit MagicSetSipsCostModel(const Program& program) : program(program) {}
+
+    Estimate estimate(const Atom& atom, const BindingStore& bindings) const;
+
+    bool isBetter(const Atom& lhs, const Atom& rhs, const BindingStore& bindings) const;
+
+private:
+    std::optional<std::size_t> getFactOnlyCardinalityUpperBound(const QualifiedName& name) const;
+
+    const Program& program;
+};
 
 /**
  * A SIPS plan for one clause.
@@ -67,6 +95,13 @@ public:
      */
     static MagicSetSipsPlan createBindingAware(const Clause& clause, const std::string& headAdornment);
 
+    /**
+     * Construct a context-sensitive plan using conservative cardinality
+     * estimates. Unknown estimates fall back to the binding-aware order.
+     */
+    static MagicSetSipsPlan createCostAware(
+            const Program& program, const Clause& clause, const std::string& headAdornment);
+
     const std::vector<const Literal*>& getOrderedLiterals() const {
         return orderedLiterals;
     }
@@ -77,6 +112,9 @@ public:
 
 private:
     MagicSetSipsPlan() = default;
+
+    static MagicSetSipsPlan create(
+            const Clause& clause, const std::string& headAdornment, const MagicSetSipsCostModel* costModel);
 
     std::vector<const Literal*> orderedLiterals;
     std::vector<Step> steps;

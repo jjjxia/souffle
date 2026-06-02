@@ -516,6 +516,34 @@ TEST(Transformers, MagicSetSipsPlanPrefersBoundAtoms) {
     EXPECT_EQ("Small(Z)", toString(*steps[1].atom));
 }
 
+TEST(Transformers, MagicSetSipsPlanUsesKnownFactCardinality) {
+    Global glb;
+    ErrorReport errorReport;
+    DebugReport debugReport(glb);
+    Own<TranslationUnit> tu = ParserDriver::parseTranslationUnit(glb,
+            R"(
+                .decl Large(X:number)
+                .decl Tiny(X:number)
+                .decl R(X:number)
+
+                Large(1).
+                Large(2).
+                Large(3).
+                Tiny(1).
+                R(X) :- Large(X), Tiny(X).
+            )",
+            errorReport, debugReport);
+
+    const auto& program = tu->getProgram();
+    const auto* clause = program.getClauses(qn("R"))[0];
+    const auto plan = MagicSetSipsPlan::createCostAware(program, *clause, "f");
+    const auto& steps = plan.getSteps();
+
+    ASSERT_TRUE(steps.size() == 2);
+    EXPECT_EQ("Tiny(X)", toString(*steps[0].atom));
+    EXPECT_EQ("Large(X)", toString(*steps[1].atom));
+}
+
 TEST(Transformers, MagicSetAvoidsCartesianDemandForPartiallyBoundAtom) {
     Global glb;
     glb.config().set("magic-transform", "*");

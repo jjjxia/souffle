@@ -641,6 +641,30 @@ TEST(Transformers, MagicSetSipsPlanUsesAnnotatedDistinctValues) {
     EXPECT_EQ("Expensive(X,A)", toString(*steps[1].atom));
 }
 
+TEST(Transformers, MagicSetSipsPlanUsesEqualityBindings) {
+    Global glb;
+    ErrorReport errorReport;
+    DebugReport debugReport(glb);
+    Own<TranslationUnit> tu = ParserDriver::parseTranslationUnit(glb,
+            R"(
+                .decl Small(Z:number)
+                .decl Big(X:number, Z:number)
+                .decl R(X:number, Z:number)
+
+                R(X, Z) :- Small(Z), X = 1, Big(X, Z).
+            )",
+            errorReport, debugReport);
+
+    const auto& program = tu->getProgram();
+    const auto* clause = program.getClauses(qn("R"))[0];
+    const auto plan = MagicSetSipsPlan::createCostAware(program, *clause, "ff");
+    const auto& steps = plan.getSteps();
+
+    ASSERT_TRUE(steps.size() == 2);
+    EXPECT_EQ("Big(X,Z)", toString(*steps[0].atom));
+    EXPECT_EQ("Small(Z)", toString(*steps[1].atom));
+}
+
 TEST(Transformers, MagicSetAvoidsCartesianDemandForPartiallyBoundAtom) {
     Global glb;
     glb.config().set("magic-transform", "*");

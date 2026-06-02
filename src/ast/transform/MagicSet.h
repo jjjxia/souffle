@@ -94,11 +94,10 @@ private:
  * A SIPS plan for one clause.
  *
  * Each step records a body atom together with the atoms that precede it in the
- * chosen sideways information-passing strategy. The constructor preserves an
- * existing clause order for the core AST rewrite. createBindingAware() chooses
- * an order during adornment. The core rewrite can use formula-level
- * cardinality estimates to remove predecessors that do not further constrain
- * the target atom.
+ * chosen sideways information-passing strategy. This represents the SIPS/body
+ * planning phase used by the magic-set transformation: adornment may choose a
+ * binding- or cost-aware order, while the core rewrite can still preserve an
+ * existing adorned clause order when no new plan is being constructed.
  */
 class MagicSetSipsPlan {
 public:
@@ -389,7 +388,9 @@ private:
 
     /**
      * Remove bound fields that are provably equal to an earlier bound field in every definition of the
-     * relation.
+     * relation. This is a conservative BoundVariables/projection step: a field is removed from the
+     * demand relation only when all defining rules guarantee that it carries no information beyond an
+     * earlier bound field.
      */
     static std::string projectGuaranteedEqualities(
             const Program& program, const QualifiedName& relName, const std::string& adornmentMarker);
@@ -433,7 +434,7 @@ private:
     static void addRelevantVariables(
             std::set<std::string>& variables, const std::vector<const BinaryConstraint*> eqConstraints);
 
-    /** Remove predecessors that do not further constrain the target atom. */
+    /** Select the predecessor formulas that form the magic set for the target atom. */
     static std::vector<const Atom*> selectConstrainingAtoms(const Program& program, const Atom* atom,
             const Clause* clause, const Atom* headMagicAtom, const std::vector<const Atom*>& predecessors,
             const std::vector<const BinaryConstraint*> eqConstraints);

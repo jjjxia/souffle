@@ -22,6 +22,7 @@
 #include "ast/Directive.h"
 #include "ast/Node.h"
 #include "ast/Program.h"
+#include "ast/Pragma.h"
 #include "ast/QualifiedName.h"
 #include "ast/RecordInit.h"
 #include "ast/Relation.h"
@@ -43,6 +44,9 @@
 #include "souffle/utility/MiscUtil.h"
 #include "souffle/utility/StringUtil.h"
 #include <algorithm>
+#include <cctype>
+#include <limits>
+#include <stdexcept>
 #include <utility>
 
 namespace souffle::ast::transform {
@@ -55,6 +59,42 @@ using NegativeLabellingTransformer =
         MagicSetTransformer::LabelDatabaseTransformer::NegativeLabellingTransformer;
 using PositiveLabellingTransformer =
         MagicSetTransformer::LabelDatabaseTransformer::PositiveLabellingTransformer;
+
+MagicSetSipsCostModel::MagicSetSipsCostModel(const Program& program) : program(program) {
+    for (const auto& pragma : program.getPragmaDirectives()) {
+        const auto& [key, value] = pragma->getkvp();
+        if (key != "magic-cardinality") continue;
+
+        for (const auto& annotation : splitString(value, ',')) {
+            const auto separator = annotation.rfind('=');
+            if (separator == std::string::npos || separator == 0 || separator == annotation.length() - 1) {
+                throw std::invalid_argument("invalid magic-cardinality annotation: " + annotation);
+            }
+
+            std::size_t parsedCharacters = 0;
+            const auto cardinalityText = annotation.substr(separator + 1);
+            if (!std::all_of(cardinalityText.begin(), cardinalityText.end(),
+                        [](unsigned char c) { return std::isdigit(c); })) {
+                throw std::invalid_argument("invalid magic-cardinality annotation: " + annotation);
+            }
+            const auto cardinality = std::stoull(cardinalityText, &parsedCharacters);
+            if (parsedCharacters != annotation.length() - separator - 1 ||
+                    cardinality > std::numeric_limits<std::size_t>::max()) {
+                throw std::invalid_argument("invalid magic-cardinality annotation: " + annotation);
+            }
+            annotatedCardinalityUpperBounds[annotation.substr(0, separator)] =
+                    static_cast<std::size_t>(cardinality);
+        }
+    }
+}
+
+std::optional<std::size_t> MagicSetSipsCostModel::getAnnotatedCardinalityUpperBound(
+        const QualifiedName& name) const {
+    const auto annotation = annotatedCardinalityUpperBounds.find(name.toString());
+    return annotation == annotatedCardinalityUpperBounds.end()
+                   ? std::nullopt
+                   : std::optional<std::size_t>(annotation->second);
+}
 
 std::optional<std::size_t> MagicSetSipsCostModel::getFactOnlyCardinalityUpperBound(
         const QualifiedName& name) const {
@@ -100,7 +140,12 @@ MagicSetSipsCostModel::Estimate MagicSetSipsCostModel::estimate(
         const Atom& atom, const BindingStore& bindings) const {
     const auto arity = atom.getArity();
     const auto numBound = bindings.numBoundArguments(&atom);
-    auto cardinalityUpperBound = getFactOnlyCardinalityUpperBound(atom.getQualifiedName());
+    auto cardinalityUpperBound = getAnnotatedCardinalityUpperBound(atom.getQualifiedName());
+    const auto factOnlyCardinalityUpperBound = getFactOnlyCardinalityUpperBound(atom.getQualifiedName());
+    if (factOnlyCardinalityUpperBound.has_value()) {
+        cardinalityUpperBound = std::min(cardinalityUpperBound.value_or(*factOnlyCardinalityUpperBound),
+                *factOnlyCardinalityUpperBound);
+    }
     if (arity == numBound) {
         cardinalityUpperBound =
                 std::min(cardinalityUpperBound.value_or(1), static_cast<std::size_t>(1));
@@ -113,15 +158,12 @@ bool MagicSetSipsCostModel::isBetter(
         const Atom& lhs, const Atom& rhs, const BindingStore& bindings) const {
     const auto lhsEstimate = estimate(lhs, bindings);
     const auto rhsEstimate = estimate(rhs, bindings);
-    if (lhsEstimate.boundRatio != rhsEstimate.boundRatio) {
-        return lhsEstimate.boundRatio > rhsEstimate.boundRatio;
-    }
     if (lhsEstimate.cardinalityUpperBound.has_value() &&
             rhsEstimate.cardinalityUpperBound.has_value() &&
             lhsEstimate.cardinalityUpperBound != rhsEstimate.cardinalityUpperBound) {
         return *lhsEstimate.cardinalityUpperBound < *rhsEstimate.cardinalityUpperBound;
     }
-    return false;
+    return lhsEstimate.boundRatio > rhsEstimate.boundRatio;
 }
 
 bool MagicSetSipsCostModel::isKnownNonEmptyFactOnly(const QualifiedName& name) const {

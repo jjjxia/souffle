@@ -27,6 +27,7 @@
 #include <algorithm>
 #include <cassert>
 #include <cstddef>
+#include <map>
 #include <memory>
 #include <optional>
 #include <set>
@@ -48,7 +49,8 @@ namespace souffle::ast::transform {
  *
  * Unknown estimates deliberately remain unknown. The planner can use exact
  * local facts and binding information without pretending that missing
- * column-level statistics are available.
+ * column-level statistics are available. Schema upper bounds can be supplied
+ * with `.pragma "magic-cardinality" "Relation=100,OtherRelation=10"`.
  */
 class MagicSetSipsCostModel {
 public:
@@ -57,7 +59,7 @@ public:
         double boundRatio;
     };
 
-    explicit MagicSetSipsCostModel(const Program& program) : program(program) {}
+    explicit MagicSetSipsCostModel(const Program& program);
 
     Estimate estimate(const Atom& atom, const BindingStore& bindings) const;
 
@@ -66,9 +68,12 @@ public:
     bool isKnownNonEmptyFactOnly(const QualifiedName& name) const;
 
 private:
+    std::optional<std::size_t> getAnnotatedCardinalityUpperBound(const QualifiedName& name) const;
+
     std::optional<std::size_t> getFactOnlyCardinalityUpperBound(const QualifiedName& name) const;
 
     const Program& program;
+    std::map<std::string, std::size_t> annotatedCardinalityUpperBounds;
 };
 
 /**

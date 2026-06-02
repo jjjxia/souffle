@@ -468,7 +468,7 @@ public:
     std::optional<ProgramEstimate> estimate() const {
         auto cardinalities = inferCardinalities();
         if (!cardinalities.has_value()) {
-            return ProgramEstimate{MAX_ESTIMATED_PLAN_COST, MAX_ESTIMATED_PLAN_COST};
+            return std::nullopt;
         }
 
         double materializedCardinality = 0;
@@ -914,8 +914,9 @@ bool MagicSetTransformer::transform(TranslationUnit& translationUnit) {
     auto sourceProgram = clone(program);
     const auto sourceCost =
             MagicSetProgramCostModel(*sourceProgram, sourceRelations, profileCardinalities).estimate();
+    if (!sourceCost.has_value()) return false;
     const bool changed = PipelineTransformer::transform(translationUnit);
-    if (!changed || !sourceCost.has_value()) return changed;
+    if (!changed) return changed;
 
     const auto magicCost =
             MagicSetProgramCostModel(translationUnit.getProgram(), sourceRelations, profileCardinalities)

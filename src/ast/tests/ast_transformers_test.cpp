@@ -665,6 +665,39 @@ TEST(Transformers, MagicSetSipsPlanUsesEqualityBindings) {
     EXPECT_EQ("Small(Z)", toString(*steps[1].atom));
 }
 
+TEST(Transformers, MagicSetIncludesEqualityBindingsInDemandRule) {
+    Global glb;
+    glb.config().set("magic-transform", "*");
+    ErrorReport errorReport;
+    DebugReport debugReport(glb);
+    Own<TranslationUnit> tu = ParserDriver::parseTranslationUnit(glb,
+            R"(
+                .pragma "magic-cost-fallback" "off"
+
+                .decl Small(Z:number)
+                .decl BigSource(X:number, Z:number)
+                .decl Big(X:number, Z:number)
+                .decl R(X:number, Z:number)
+                .decl Query(Z:number)
+
+                Small(2).
+                BigSource(1, 2).
+                Big(X, Z) :- BigSource(X, Z).
+                R(X, Z) :- Small(Z), X = 1, Big(X, Z).
+                Query(Z) :- R(X, Z).
+                .output Query
+            )",
+            errorReport, debugReport);
+
+    mk<MagicSetTransformer>()->apply(*tu);
+    const auto& program = tu->getProgram();
+    const auto magicBigClauses = program.getClauses(qn("@magic.Big.{bf}"));
+
+    ASSERT_TRUE(magicBigClauses.size() == 1);
+    EXPECT_EQ("@magic.Big.{bf}(X) :- \n   @magic.R.{ff}(),\n   X = 1.",
+            toString(*magicBigClauses[0]));
+}
+
 TEST(Transformers, MagicSetAvoidsCartesianDemandForPartiallyBoundAtom) {
     Global glb;
     glb.config().set("magic-transform", "*");

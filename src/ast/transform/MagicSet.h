@@ -402,8 +402,7 @@ private:
             const Program& program, const QualifiedName& relName, const std::string& adornmentMarker);
 
     /** Returns the adorned version of a clause. */
-    Own<Clause> adornClause(
-            const Program& program, const Clause* clause, const std::string& adornmentMarker);
+    Own<Clause> adornClause(const Program& program, const Clause* clause, const std::string& adornmentMarker);
 };
 
 /**

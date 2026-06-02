@@ -21,8 +21,8 @@
 #include "ast/Constant.h"
 #include "ast/Directive.h"
 #include "ast/Node.h"
-#include "ast/Program.h"
 #include "ast/Pragma.h"
+#include "ast/Program.h"
 #include "ast/QualifiedName.h"
 #include "ast/RecordInit.h"
 #include "ast/Relation.h"
@@ -99,8 +99,7 @@ MagicSetSipsCostModel::MagicSetSipsCostModel(
                     throw std::invalid_argument("invalid magic-distinct annotation: " + annotation);
                 }
 
-                const auto fieldText =
-                        annotation.substr(fieldSeparator + 1, assignment - fieldSeparator - 1);
+                const auto fieldText = annotation.substr(fieldSeparator + 1, assignment - fieldSeparator - 1);
                 if (!std::all_of(fieldText.begin(), fieldText.end(),
                             [](unsigned char c) { return std::isdigit(c); })) {
                     throw std::invalid_argument("invalid magic-distinct annotation: " + annotation);
@@ -118,7 +117,7 @@ MagicSetSipsCostModel::MagicSetSipsCostModel(
                     throw std::invalid_argument("invalid magic-distinct annotation: " + annotation);
                 }
                 annotatedDistinctValues[annotation.substr(0, fieldSeparator)]
-                        [static_cast<std::size_t>(fieldIndex)] = distinctValues;
+                                       [static_cast<std::size_t>(fieldIndex)] = distinctValues;
             }
         } else if (key == "magic-fanout") {
             for (const auto& annotation : splitString(value, ',')) {
@@ -134,7 +133,7 @@ MagicSetSipsCostModel::MagicSetSipsCostModel(
                 for (const auto& field : splitString(
                              annotation.substr(fieldSeparator + 1, assignment - fieldSeparator - 1), '+')) {
                     if (field.empty() || !std::all_of(field.begin(), field.end(),
-                                                   [](unsigned char c) { return std::isdigit(c); })) {
+                                                 [](unsigned char c) { return std::isdigit(c); })) {
                         throw std::invalid_argument("invalid magic-fanout annotation: " + annotation);
                     }
                     const auto fieldIndex = std::stoull(field);
@@ -182,9 +181,8 @@ std::string MagicSetSipsCostModel::getAnnotationName(const QualifiedName& name) 
 
 std::optional<std::size_t> MagicSetSipsCostModel::getAnnotatedCardinality(const QualifiedName& name) const {
     const auto annotation = annotatedCardinalities.find(getAnnotationName(name));
-    return annotation == annotatedCardinalities.end()
-                   ? std::nullopt
-                   : std::optional<std::size_t>(annotation->second);
+    return annotation == annotatedCardinalities.end() ? std::nullopt
+                                                      : std::optional<std::size_t>(annotation->second);
 }
 
 std::optional<std::size_t> MagicSetSipsCostModel::getFactOnlyCardinality(const QualifiedName& name) const {
@@ -205,8 +203,7 @@ std::optional<std::size_t> MagicSetSipsCostModel::getFactOnlyCardinality(const Q
             const bool rhsAssignment = rhsVariable != nullptr && isA<Constant>(constraint->getLHS());
             if (lhsAssignment == rhsAssignment) return false;
 
-            const auto& variableName =
-                    lhsAssignment ? lhsVariable->getName() : rhsVariable->getName();
+            const auto& variableName = lhsAssignment ? lhsVariable->getName() : rhsVariable->getName();
             if (!assignedVariables.insert(variableName).second) return false;
         }
 
@@ -255,8 +252,8 @@ std::optional<double> MagicSetSipsCostModel::getAnnotatedFanout(
 
     std::optional<double> result;
     for (const auto& [annotatedFields, fanout] : relationAnnotations->second) {
-        if (std::includes(boundFields.begin(), boundFields.end(), annotatedFields.begin(),
-                    annotatedFields.end())) {
+        if (std::includes(
+                    boundFields.begin(), boundFields.end(), annotatedFields.begin(), annotatedFields.end())) {
             result = std::min(result.value_or(fanout), fanout);
         }
     }
@@ -272,8 +269,8 @@ std::optional<double> MagicSetSipsCostModel::estimateCardinality(const Qualified
     if (!magicRelation) {
         const auto externalCardinality = externalCardinalities.find(getAnnotationName(name));
         if (externalCardinality != externalCardinalities.end()) {
-            cardinality = std::min(cardinality.value_or(externalCardinality->second),
-                    externalCardinality->second);
+            cardinality =
+                    std::min(cardinality.value_or(externalCardinality->second), externalCardinality->second);
         }
     }
     const auto factOnlyCardinality = getFactOnlyCardinality(name);
@@ -384,8 +381,7 @@ MagicSetSipsCostModel::Estimate MagicSetSipsCostModel::estimate(
     return {cardinality, boundRatio};
 }
 
-bool MagicSetSipsCostModel::isBetter(
-        const Atom& lhs, const Atom& rhs, const BindingStore& bindings) const {
+bool MagicSetSipsCostModel::isBetter(const Atom& lhs, const Atom& rhs, const BindingStore& bindings) const {
     const auto lhsEstimate = estimate(lhs, bindings);
     const auto rhsEstimate = estimate(rhs, bindings);
     if (lhsEstimate.cardinality.has_value() && rhsEstimate.cardinality.has_value() &&
@@ -500,9 +496,8 @@ private:
         auto accessCardinality = atomCostModel.estimate(atom, bindings).cardinality;
         const auto relationCardinality = cardinalities.find(atom.getQualifiedName());
         if (relationCardinality != cardinalities.end()) {
-            accessCardinality =
-                    std::min(accessCardinality.value_or(relationCardinality->second),
-                            relationCardinality->second);
+            accessCardinality = std::min(
+                    accessCardinality.value_or(relationCardinality->second), relationCardinality->second);
         }
         return accessCardinality;
     }
@@ -521,9 +516,7 @@ private:
 
                 outputCardinality = multiplyPlanCost(outputCardinality, *accessCardinality);
                 work = addPlanCost(work, outputCardinality);
-                visit(*atom, [&](const ast::Variable& var) {
-                    bindings.bindVariableStrongly(var.getName());
-                });
+                visit(*atom, [&](const ast::Variable& var) { bindings.bindVariableStrongly(var.getName()); });
             } else if (const auto* negation = as<Negation>(literal)) {
                 const auto accessCardinality = estimateAccess(*negation->getAtom(), bindings, cardinalities);
                 if (!accessCardinality.has_value()) return std::nullopt;
@@ -564,8 +557,7 @@ private:
                         complete = false;
                         break;
                     }
-                    derivedCardinality =
-                            addPlanCost(derivedCardinality, clauseEstimate->outputCardinality);
+                    derivedCardinality = addPlanCost(derivedCardinality, clauseEstimate->outputCardinality);
                 }
                 if (!complete) continue;
 
@@ -1333,13 +1325,11 @@ std::string AdornDatabaseTransformer::projectBoundVariables(
             candidateAdornment[i] = 'f';
             const auto candidateEstimate =
                     costModel.estimateAdornment(relName, candidateAdornment.length(), candidateAdornment);
-            const bool bindingSensitive =
-                    costModel.hasBindingSensitiveAdornmentEstimate(
-                            relName, projectedAdornment.length(), projectedAdornment) ||
-                    costModel.hasBindingSensitiveAdornmentEstimate(
-                            relName, candidateAdornment.length(), candidateAdornment);
-            if (bindingSensitive && candidateEstimate.has_value() &&
-                    *candidateEstimate <= *currentEstimate) {
+            const bool bindingSensitive = costModel.hasBindingSensitiveAdornmentEstimate(
+                                                  relName, projectedAdornment.length(), projectedAdornment) ||
+                                          costModel.hasBindingSensitiveAdornmentEstimate(
+                                                  relName, candidateAdornment.length(), candidateAdornment);
+            if (bindingSensitive && candidateEstimate.has_value() && *candidateEstimate <= *currentEstimate) {
                 projectedAdornment = std::move(candidateAdornment);
                 changed = true;
                 break;
@@ -1774,8 +1764,8 @@ Own<Atom> MagicSetCoreTransformer::createMagicAtom(const Atom* atom) {
 void MagicSetCoreTransformer::addRelevantVariables(
         std::set<std::string>& variables, const std::vector<const BinaryConstraint*> eqConstraints) {
     // Variables constrained by constants or by chains that eventually reach constants may be introduced into
-    // magic rules. Plain variable-variable equalities to right-side atoms do not constrain the demand on their
-    // own, so they should not introduce otherwise irrelevant variables.
+    // magic rules. Plain variable-variable equalities to right-side atoms do not constrain the demand on
+    // their own, so they should not introduce otherwise irrelevant variables.
     std::set<std::string> constrainedVariables;
     auto allVariablesConstrained = [&](const Argument* arg) {
         bool constrained = true;
@@ -1796,8 +1786,10 @@ void MagicSetCoreTransformer::addRelevantVariables(
                 constrainedVariables.insert(lhsVar->getName());
                 return false;
             };
-            constrainedFixpointReached &= addConstrainedVariable(eqConstraint->getLHS(), eqConstraint->getRHS());
-            constrainedFixpointReached &= addConstrainedVariable(eqConstraint->getRHS(), eqConstraint->getLHS());
+            constrainedFixpointReached &=
+                    addConstrainedVariable(eqConstraint->getLHS(), eqConstraint->getRHS());
+            constrainedFixpointReached &=
+                    addConstrainedVariable(eqConstraint->getRHS(), eqConstraint->getLHS());
         }
     }
 
@@ -1870,8 +1862,7 @@ std::vector<const Atom*> MagicSetCoreTransformer::selectConstrainingAtoms(const 
         const auto candidateArguments = candidate->getArguments();
         const bool onlyVariableArguments = std::all_of(candidateArguments.begin(), candidateArguments.end(),
                 [](const Argument* arg) { return isA<ast::Variable>(arg); });
-        if (!onlyVariableArguments ||
-                !costModel.isKnownNonEmptyFactOnly(candidate->getQualifiedName())) {
+        if (!onlyVariableArguments || !costModel.isKnownNonEmptyFactOnly(candidate->getQualifiedName())) {
             staticallyNecessaryAtoms.push_back(candidate);
             continue;
         }
@@ -1899,13 +1890,11 @@ std::vector<const Atom*> MagicSetCoreTransformer::selectConstrainingAtoms(const 
     auto isSafeMagicRule = [&](const std::vector<const Atom*>& context) {
         BindingStore variableBindings(clause);
         if (headMagicAtom != nullptr) {
-            visit(*headMagicAtom, [&](const ast::Variable& var) {
-                variableBindings.bindVariableWeakly(var.getName());
-            });
+            visit(*headMagicAtom,
+                    [&](const ast::Variable& var) { variableBindings.bindVariableWeakly(var.getName()); });
         }
-        visit(context, [&](const ast::Variable& var) {
-            variableBindings.bindVariableStrongly(var.getName());
-        });
+        visit(context,
+                [&](const ast::Variable& var) { variableBindings.bindVariableStrongly(var.getName()); });
         bool safe = true;
         for (const auto* arg : magicAtom->getArguments()) {
             safe &= variableBindings.isBound(arg);
@@ -1916,13 +1905,11 @@ std::vector<const Atom*> MagicSetCoreTransformer::selectConstrainingAtoms(const 
     auto estimateTargetInContext = [&](const std::vector<const Atom*>& context) {
         BindingStore variableBindings(clause);
         if (headMagicAtom != nullptr) {
-            visit(*headMagicAtom, [&](const ast::Variable& var) {
-                variableBindings.bindVariableWeakly(var.getName());
-            });
+            visit(*headMagicAtom,
+                    [&](const ast::Variable& var) { variableBindings.bindVariableWeakly(var.getName()); });
         }
-        visit(context, [&](const ast::Variable& var) {
-            variableBindings.bindVariableStrongly(var.getName());
-        });
+        visit(context,
+                [&](const ast::Variable& var) { variableBindings.bindVariableStrongly(var.getName()); });
         return costModel.estimate(*atom, variableBindings).cardinality;
     };
 
@@ -2026,8 +2013,8 @@ bool MagicSetCoreTransformer::transform(TranslationUnit& translationUnit) {
             if (isAdorned(step.atom->getQualifiedName())) {
                 const auto constrainingAtoms = selectConstrainingAtoms(
                         program, step.atom, clause, headMagicAtom.get(), step.predecessors, eqConstraints);
-                program.addClause(createMagicClause(
-                        step.atom, headMagicAtom.get(), constrainingAtoms, eqConstraints));
+                program.addClause(
+                        createMagicClause(step.atom, headMagicAtom.get(), constrainingAtoms, eqConstraints));
             }
         }
 

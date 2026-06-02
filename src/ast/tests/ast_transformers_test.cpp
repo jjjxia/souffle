@@ -714,8 +714,7 @@ TEST(Transformers, MagicSetIncludesEqualityBindingsInDemandRule) {
     const auto magicBigClauses = program.getClauses(qn("@magic.Big.{bf}"));
 
     ASSERT_TRUE(magicBigClauses.size() == 1);
-    EXPECT_EQ("@magic.Big.{bf}(X) :- \n   @magic.R.{ff}(),\n   X = 1.",
-            toString(*magicBigClauses[0]));
+    EXPECT_EQ("@magic.Big.{bf}(X) :- \n   @magic.R.{ff}(),\n   X = 1.", toString(*magicBigClauses[0]));
 }
 
 TEST(Transformers, MagicSetIncludesReversedEqualityBindingsInDemandRule) {
@@ -780,8 +779,7 @@ TEST(Transformers, MagicSetUsesRightSideEqualityBindingsInDemandRule) {
     const auto magicBigClauses = program.getClauses(qn("@magic.Big.{bb}"));
 
     ASSERT_TRUE(magicBigClauses.size() == 1);
-    EXPECT_EQ("@magic.Big.{bb}(X,Z) :- \n   @magic.R.{bf}(X),\n   Z = 2.",
-            toString(*magicBigClauses[0]));
+    EXPECT_EQ("@magic.Big.{bb}(X,Z) :- \n   @magic.R.{bf}(X),\n   Z = 2.", toString(*magicBigClauses[0]));
 }
 
 TEST(Transformers, MagicSetAvoidsCartesianDemandForPartiallyBoundAtom) {
@@ -877,8 +875,8 @@ TEST(Transformers, MagicSetOmitsProvablyRedundantFactPredecessors) {
     const auto magicTargetClauses = tu->getProgram().getClauses(qn("@magic.Target.{b}"));
 
     ASSERT_TRUE(magicTargetClauses.size() == 1);
-    EXPECT_EQ("@magic.Target.{b}(X) :- \n   @magic.R.{f}(),\n   Source(X).",
-            toString(*magicTargetClauses[0]));
+    EXPECT_EQ(
+            "@magic.Target.{b}(X) :- \n   @magic.R.{f}(),\n   Source(X).", toString(*magicTargetClauses[0]));
 }
 
 TEST(Transformers, MagicSetOmitsPredecessorsThatDoNotImproveTargetEstimate) {
@@ -944,8 +942,9 @@ TEST(Transformers, MagicSetRetainsStrongBindingPredecessorsForFunctorDemand) {
     const auto magicGenClauses = tu->getProgram().getClauses(qn("@magic.Gen.{b}"));
 
     ASSERT_TRUE(magicGenClauses.size() == 2);
-    EXPECT_EQ("@magic.Gen.{b}(@abdul1) :- \n   @magic.Gen.{b}(X),\n   Valid(X),\n   @abdul0 = "
-              "1,\n   @abdul1 = (X+@abdul0).",
+    EXPECT_EQ(
+            "@magic.Gen.{b}(@abdul1) :- \n   @magic.Gen.{b}(X),\n   Valid(X),\n   @abdul0 = "
+            "1,\n   @abdul1 = (X+@abdul0).",
             toString(*magicGenClauses[0]));
 }
 
@@ -1739,8 +1738,7 @@ TEST(Transformers, MagicSetComprehensive) {
             {"Query", {"Query(X) :- \n   BaseOne(X),\n   D.{b}(X),\n   A.{b}(X)."}},
 
             // Magic rules
-            {"@magic.A.{b}", {"@magic.A.{b}(X) :- \n   @magic.B.{b}(X).",
-                                     "@magic.A.{b}(X) :- \n   D.{b}(X).",
+            {"@magic.A.{b}", {"@magic.A.{b}(X) :- \n   @magic.B.{b}(X).", "@magic.A.{b}(X) :- \n   D.{b}(X).",
                                      "@magic.A.{b}(X) :- \n   @magic.D.{b}(X)."}},
             {"@magic.B.{b}", {"@magic.B.{b}(X) :- \n   @magic.A.{b}(X)."}},
             {"@magic.D.{b}", {"@magic.D.{b}(X) :- \n   BaseOne(X)."}},

@@ -731,6 +731,39 @@ TEST(Transformers, MagicSetIncludesReversedEqualityBindingsInDemandRule) {
             toString(*magicBigClauses[0]));
 }
 
+TEST(Transformers, MagicSetUsesRightSideEqualityBindingsInDemandRule) {
+    Global glb;
+    glb.config().set("magic-transform", "*");
+    ErrorReport errorReport;
+    DebugReport debugReport(glb);
+    Own<TranslationUnit> tu = ParserDriver::parseTranslationUnit(glb,
+            R"(
+                .pragma "magic-cost-fallback" "off"
+
+                .decl Demand(X:number)
+                .decl BigSource(X:number, Z:number)
+                .decl Big(X:number, Z:number)
+                .decl R(X:number, Z:number)
+                .decl Query(Z:number)
+
+                Demand(1).
+                BigSource(1, 2).
+                Big(X, Z) :- BigSource(X, Z).
+                R(X, Z) :- Big(X, Z), Z = 2.
+                Query(Z) :- Demand(X), R(X, Z).
+                .output Query
+            )",
+            errorReport, debugReport);
+
+    mk<MagicSetTransformer>()->apply(*tu);
+    const auto& program = tu->getProgram();
+    const auto magicBigClauses = program.getClauses(qn("@magic.Big.{bb}"));
+
+    ASSERT_TRUE(magicBigClauses.size() == 1);
+    EXPECT_EQ("@magic.Big.{bb}(X,Z) :- \n   @magic.R.{bf}(X),\n   Z = 2.",
+            toString(*magicBigClauses[0]));
+}
+
 TEST(Transformers, MagicSetAvoidsCartesianDemandForPartiallyBoundAtom) {
     Global glb;
     glb.config().set("magic-transform", "*");

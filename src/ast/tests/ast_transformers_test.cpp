@@ -588,6 +588,26 @@ TEST(Transformers, MagicSetCostModelUsesProfileCardinalityForCopiedRelations) {
     EXPECT_EQ(std::nullopt, costModel.estimateCardinality(qn("@magic.Base.{b}")));
 }
 
+TEST(Transformers, MagicSetCostModelDoesNotApplySourceAnnotationsToMagicRelations) {
+    Global glb;
+    ErrorReport errorReport;
+    DebugReport debugReport(glb);
+    Own<TranslationUnit> tu = ParserDriver::parseTranslationUnit(glb,
+            R"(
+                .pragma "magic-cardinality" "Base=100"
+
+                .decl Base(X:number)
+            )",
+            errorReport, debugReport);
+
+    const MagicSetSipsCostModel costModel(tu->getProgram());
+
+    EXPECT_EQ(std::optional<double>(100), costModel.estimateCardinality(qn("Base.{b}")));
+    EXPECT_EQ(std::optional<double>(100), costModel.estimateCardinality(qn("@poscopy_1.Base.{b}")));
+    EXPECT_EQ(std::optional<double>(100), costModel.estimateCardinality(qn("@neglabel.Base")));
+    EXPECT_EQ(std::nullopt, costModel.estimateCardinality(qn("@magic.Base.{b}")));
+}
+
 TEST(Transformers, MagicSetSipsPlanUsesAnnotatedFanout) {
     Global glb;
     ErrorReport errorReport;

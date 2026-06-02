@@ -126,6 +126,13 @@ struct TranslationUnitBase {
         return *program;
     }
 
+    /** @brief Replace the program and invalidate analyses referring to the previous program. */
+    void setProgram(Own<Program> replacement) {
+        assert(replacement != nullptr && "program is a null-pointer");
+        program = std::move(replacement);
+        invalidateAnalyses();
+    }
+
     /** @brief Obtain error report */
     ErrorReport& getErrorReport() {
         return errorReport;

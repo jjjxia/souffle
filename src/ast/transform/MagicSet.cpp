@@ -33,6 +33,7 @@
 #include "ast/Variable.h"
 #include "ast/analysis/IOType.h"
 #include "ast/analysis/PrecedenceGraph.h"
+#include "ast/analysis/ProfileUse.h"
 #include "ast/analysis/SCCGraph.h"
 #include "ast/analysis/typesystem/PolymorphicObjects.h"
 #include "ast/utility/BindingStore.h"
@@ -61,7 +62,9 @@ using NegativeLabellingTransformer =
 using PositiveLabellingTransformer =
         MagicSetTransformer::LabelDatabaseTransformer::PositiveLabellingTransformer;
 
-MagicSetSipsCostModel::MagicSetSipsCostModel(const Program& program) : program(program) {
+MagicSetSipsCostModel::MagicSetSipsCostModel(
+        const Program& program, std::map<std::string, double> relationCardinalities)
+        : program(program), externalCardinalities(std::move(relationCardinalities)) {
     for (const auto& pragma : program.getPragmaDirectives()) {
         const auto& [key, value] = pragma->getkvp();
         if (key == "magic-cardinality") {
@@ -154,10 +157,25 @@ MagicSetSipsCostModel::MagicSetSipsCostModel(const Program& program) : program(p
 }
 
 std::string MagicSetSipsCostModel::getAnnotationName(const QualifiedName& name) {
-    auto result = name.toString();
-    const auto adornment = result.rfind(".{");
-    if (adornment != std::string::npos && result.back() == '}') {
-        result.erase(adornment);
+    auto qualifiers = name.getQualifiers();
+    if (!qualifiers.empty()) {
+        const auto& last = qualifiers.back();
+        if (last.size() >= 3 && last.front() == '{' && last.back() == '}') {
+            qualifiers.pop_back();
+        }
+    }
+
+    if (!qualifiers.empty() && qualifiers.front() != "@magic") {
+        while (!qualifiers.empty() &&
+                (qualifiers.front() == "@neglabel" || qualifiers.front().find("@poscopy_") == 0)) {
+            qualifiers.erase(qualifiers.begin());
+        }
+    }
+
+    std::string result;
+    for (const auto& qualifier : qualifiers) {
+        if (!result.empty()) result += ".";
+        result += qualifier;
     }
     return result;
 }
@@ -245,18 +263,32 @@ std::optional<double> MagicSetSipsCostModel::getAnnotatedFanout(
     return result;
 }
 
-MagicSetSipsCostModel::Estimate MagicSetSipsCostModel::estimate(
-        const Atom& atom, const BindingStore& bindings) const {
-    const auto arity = atom.getArity();
-    const auto numBound = bindings.numBoundArguments(&atom);
-    const auto annotatedCardinality = getAnnotatedCardinality(atom.getQualifiedName());
+std::optional<double> MagicSetSipsCostModel::estimateCardinality(const QualifiedName& name) const {
+    const auto annotatedCardinality = getAnnotatedCardinality(name);
     std::optional<double> cardinality =
             annotatedCardinality.has_value() ? *annotatedCardinality : std::optional<double>();
-    const auto factOnlyCardinality = getFactOnlyCardinality(atom.getQualifiedName());
+    const auto& qualifiers = name.getQualifiers();
+    const bool magicRelation = !qualifiers.empty() && qualifiers.front() == "@magic";
+    if (!magicRelation) {
+        const auto externalCardinality = externalCardinalities.find(getAnnotationName(name));
+        if (externalCardinality != externalCardinalities.end()) {
+            cardinality = std::min(cardinality.value_or(externalCardinality->second),
+                    externalCardinality->second);
+        }
+    }
+    const auto factOnlyCardinality = getFactOnlyCardinality(name);
     if (factOnlyCardinality.has_value()) {
         const auto factOnlyEstimate = static_cast<double>(*factOnlyCardinality);
         cardinality = std::min(cardinality.value_or(factOnlyEstimate), factOnlyEstimate);
     }
+    return cardinality;
+}
+
+MagicSetSipsCostModel::Estimate MagicSetSipsCostModel::estimate(
+        const Atom& atom, const BindingStore& bindings) const {
+    const auto arity = atom.getArity();
+    const auto numBound = bindings.numBoundArguments(&atom);
+    auto cardinality = estimateCardinality(atom.getQualifiedName());
     const auto distinctValues = getAnnotatedDistinctValues(atom, bindings);
     if (cardinality.has_value() && distinctValues.has_value()) {
         cardinality = *cardinality / *distinctValues;
@@ -287,6 +319,198 @@ bool MagicSetSipsCostModel::isKnownNonEmptyFactOnly(const QualifiedName& name) c
     const auto cardinality = getFactOnlyCardinality(name);
     return cardinality.has_value() && *cardinality > 0;
 }
+
+namespace {
+constexpr double MAX_ESTIMATED_PLAN_COST = 1.0e18;
+
+double addPlanCost(double lhs, double rhs) {
+    if (lhs >= MAX_ESTIMATED_PLAN_COST - rhs) return MAX_ESTIMATED_PLAN_COST;
+    return lhs + rhs;
+}
+
+double multiplyPlanCost(double lhs, double rhs) {
+    if (lhs == 0 || rhs == 0) return 0;
+    if (lhs >= MAX_ESTIMATED_PLAN_COST / rhs) return MAX_ESTIMATED_PLAN_COST;
+    return lhs * rhs;
+}
+
+bool isMagicRelation(const QualifiedName& name) {
+    const auto& qualifiers = name.getQualifiers();
+    return !qualifiers.empty() && qualifiers.front() == "@magic";
+}
+
+bool costFallbackDisabled(const Program& program) {
+    for (const auto& pragma : program.getPragmaDirectives()) {
+        const auto& [key, value] = pragma->getkvp();
+        if (key == "magic-cost-fallback" && value == "off") {
+            return true;
+        }
+    }
+    return false;
+}
+
+bool hasAnnotatedCardinalityStatistics(const Program& program) {
+    for (const auto& pragma : program.getPragmaDirectives()) {
+        if (pragma->getkvp().first == "magic-cardinality") return true;
+    }
+    return false;
+}
+
+std::map<std::string, double> getProfileCardinalities(TranslationUnit& translationUnit) {
+    std::map<std::string, double> result;
+    if (!translationUnit.global().config().has("auto-schedule")) return result;
+
+    const auto& profileUse = translationUnit.getAnalysis<analysis::ProfileUseAnalysis>();
+    for (const auto* relation : translationUnit.getProgram().getRelations()) {
+        const auto& name = relation->getQualifiedName();
+        if (profileUse.hasRelationSize(name)) {
+            result[name.toString()] = static_cast<double>(profileUse.getRelationSize(name));
+        }
+    }
+    return result;
+}
+
+class MagicSetProgramCostModel {
+public:
+    struct ProgramEstimate {
+        double work;
+        double materializedCardinality;
+    };
+
+    MagicSetProgramCostModel(const Program& program, const OrderedQualifiedNameSet& sourceRelations,
+            std::map<std::string, double> relationCardinalities)
+            : program(program), sourceRelations(sourceRelations),
+              atomCostModel(program, std::move(relationCardinalities)) {}
+
+    std::optional<ProgramEstimate> estimate() const {
+        auto cardinalities = inferCardinalities();
+        if (!cardinalities.has_value()) {
+            return ProgramEstimate{MAX_ESTIMATED_PLAN_COST, MAX_ESTIMATED_PLAN_COST};
+        }
+
+        double materializedCardinality = 0;
+        for (const auto* relation : program.getRelations()) {
+            const auto cardinality = cardinalities->find(relation->getQualifiedName());
+            if (cardinality == cardinalities->end()) return std::nullopt;
+            materializedCardinality = addPlanCost(materializedCardinality, cardinality->second);
+        }
+
+        double total = 0;
+        for (const auto* clause : program.getClauses()) {
+            const auto clauseEstimate = estimateClause(*clause, *cardinalities);
+            if (!clauseEstimate.has_value()) return std::nullopt;
+            total = addPlanCost(total, clauseEstimate->work);
+        }
+        return ProgramEstimate{total, materializedCardinality};
+    }
+
+private:
+    struct ClauseEstimate {
+        double outputCardinality;
+        double work;
+    };
+
+    using Cardinalities = OrderedQualifiedNameMap<double>;
+
+    std::optional<double> estimateAccess(
+            const Atom& atom, const BindingStore& bindings, const Cardinalities& cardinalities) const {
+        auto accessCardinality = atomCostModel.estimate(atom, bindings).cardinality;
+        const auto relationCardinality = cardinalities.find(atom.getQualifiedName());
+        if (relationCardinality != cardinalities.end()) {
+            accessCardinality =
+                    std::min(accessCardinality.value_or(relationCardinality->second),
+                            relationCardinality->second);
+        }
+        return accessCardinality;
+    }
+
+    std::optional<ClauseEstimate> estimateClause(
+            const Clause& clause, const Cardinalities& cardinalities) const {
+        if (visitExists(clause, [](const Aggregator&) { return true; })) return std::nullopt;
+
+        BindingStore bindings(&clause);
+        double outputCardinality = 1;
+        double work = 0;
+        for (const auto* literal : clause.getBodyLiterals()) {
+            if (const auto* atom = as<Atom>(literal)) {
+                const auto accessCardinality = estimateAccess(*atom, bindings, cardinalities);
+                if (!accessCardinality.has_value()) return std::nullopt;
+
+                outputCardinality = multiplyPlanCost(outputCardinality, *accessCardinality);
+                work = addPlanCost(work, outputCardinality);
+                visit(*atom, [&](const ast::Variable& var) {
+                    bindings.bindVariableStrongly(var.getName());
+                });
+            } else if (const auto* negation = as<Negation>(literal)) {
+                const auto accessCardinality = estimateAccess(*negation->getAtom(), bindings, cardinalities);
+                if (!accessCardinality.has_value()) return std::nullopt;
+                work = addPlanCost(work, multiplyPlanCost(outputCardinality, *accessCardinality));
+            }
+        }
+        return ClauseEstimate{outputCardinality, addPlanCost(work, outputCardinality)};
+    }
+
+    std::optional<Cardinalities> inferCardinalities() const {
+        Cardinalities cardinalities;
+        OrderedQualifiedNameSet fixedRelations;
+        for (const auto* relation : program.getRelations()) {
+            const auto& name = relation->getQualifiedName();
+            if (!contains(sourceRelations, name)) continue;
+            const auto cardinality = atomCostModel.estimateCardinality(name);
+            if (cardinality.has_value()) {
+                cardinalities[name] = *cardinality;
+                fixedRelations.insert(name);
+            }
+        }
+
+        const auto maxIterations = std::max<std::size_t>(1, program.getRelations().size() * 2);
+        for (std::size_t iteration = 0; iteration < maxIterations; iteration++) {
+            bool changed = false;
+            for (const auto* relation : program.getRelations()) {
+                const auto& name = relation->getQualifiedName();
+                if (contains(fixedRelations, name)) continue;
+
+                const auto clauses = program.getClauses(name);
+                if (clauses.empty()) continue;
+
+                double derivedCardinality = 0;
+                bool complete = true;
+                for (const auto* clause : clauses) {
+                    const auto clauseEstimate = estimateClause(*clause, cardinalities);
+                    if (!clauseEstimate.has_value()) {
+                        complete = false;
+                        break;
+                    }
+                    derivedCardinality =
+                            addPlanCost(derivedCardinality, clauseEstimate->outputCardinality);
+                }
+                if (!complete) continue;
+
+                if (relation->getArity() == 0) {
+                    derivedCardinality = std::min(derivedCardinality, 1.0);
+                }
+
+                if (!isMagicRelation(name)) {
+                    const auto cap = atomCostModel.estimateCardinality(name);
+                    if (cap.has_value()) derivedCardinality = std::min(derivedCardinality, *cap);
+                }
+
+                const auto previous = cardinalities.find(name);
+                if (previous == cardinalities.end() || previous->second != derivedCardinality) {
+                    cardinalities[name] = derivedCardinality;
+                    changed = true;
+                }
+            }
+            if (!changed) return cardinalities;
+        }
+        return std::nullopt;
+    }
+
+    const Program& program;
+    const OrderedQualifiedNameSet& sourceRelations;
+    const MagicSetSipsCostModel atomCostModel;
+};
+}  // namespace
 
 MagicSetSipsPlan::MagicSetSipsPlan(const Clause& clause) {
     std::vector<const Atom*> predecessors;
@@ -588,6 +812,37 @@ bool MagicSetTransformer::shouldRun(const TranslationUnit& tu) {
         if (rel->hasQualifier(RelationQualifier::MAGIC)) return true;
     }
     return false;
+}
+
+bool MagicSetTransformer::transform(TranslationUnit& translationUnit) {
+    if (!shouldRun(translationUnit)) return false;
+
+    const auto& program = translationUnit.getProgram();
+    const auto profileCardinalities = getProfileCardinalities(translationUnit);
+    if (costFallbackDisabled(program) ||
+            (!hasAnnotatedCardinalityStatistics(program) && profileCardinalities.empty())) {
+        return PipelineTransformer::transform(translationUnit);
+    }
+
+    OrderedQualifiedNameSet sourceRelations;
+    for (const auto* relation : program.getRelations()) {
+        sourceRelations.insert(relation->getQualifiedName());
+    }
+    auto sourceProgram = clone(program);
+    const auto sourceCost =
+            MagicSetProgramCostModel(*sourceProgram, sourceRelations, profileCardinalities).estimate();
+    const bool changed = PipelineTransformer::transform(translationUnit);
+    if (!changed || !sourceCost.has_value()) return changed;
+
+    const auto magicCost =
+            MagicSetProgramCostModel(translationUnit.getProgram(), sourceRelations, profileCardinalities)
+                    .estimate();
+    if (!magicCost.has_value() || magicCost->work > sourceCost->work ||
+            magicCost->materializedCardinality > sourceCost->materializedCardinality) {
+        translationUnit.setProgram(std::move(sourceProgram));
+        return false;
+    }
+    return true;
 }
 
 bool NormaliseDatabaseTransformer::transform(TranslationUnit& translationUnit) {

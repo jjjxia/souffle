@@ -61,13 +61,20 @@ public:
         double boundRatio;
     };
 
-    explicit MagicSetSipsCostModel(const Program& program);
+    explicit MagicSetSipsCostModel(
+            const Program& program, std::map<std::string, double> relationCardinalities = {});
 
     Estimate estimate(const Atom& atom, const BindingStore& bindings) const;
+
+    std::optional<double> estimateCardinality(const QualifiedName& name) const;
 
     bool isBetter(const Atom& lhs, const Atom& rhs, const BindingStore& bindings) const;
 
     bool isKnownNonEmptyFactOnly(const QualifiedName& name) const;
+
+    bool hasSchemaStatistics() const {
+        return !annotatedCardinalities.empty();
+    }
 
 private:
     static std::string getAnnotationName(const QualifiedName& name);
@@ -82,6 +89,7 @@ private:
 
     const Program& program;
     std::map<std::string, std::size_t> annotatedCardinalities;
+    std::map<std::string, double> externalCardinalities;
     std::map<std::string, std::map<std::size_t, double>> annotatedDistinctValues;
     std::map<std::string, std::map<std::set<std::size_t>, double>> annotatedFanouts;
 };
@@ -167,9 +175,7 @@ private:
         return new MagicSetTransformer();
     }
 
-    bool transform(TranslationUnit& tu) override {
-        return shouldRun(tu) ? PipelineTransformer::transform(tu) : false;
-    }
+    bool transform(TranslationUnit& tu) override;
 
     /** Determines whether any part of the MST should be run. */
     static bool shouldRun(const TranslationUnit& tu);

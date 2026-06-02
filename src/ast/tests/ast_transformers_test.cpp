@@ -727,6 +727,7 @@ TEST(Transformers, MagicSetOmitsPredecessorsThatDoNotImproveTargetEstimate) {
     DebugReport debugReport(glb);
     Own<TranslationUnit> tu = ParserDriver::parseTranslationUnit(glb,
             R"(
+                .pragma "magic-cost-fallback" "off"
                 .pragma "magic-cardinality" "Noise=1,Target=10"
                 .pragma "magic-fanout" "Target:0=2"
 
@@ -785,6 +786,104 @@ TEST(Transformers, MagicSetRetainsStrongBindingPredecessorsForFunctorDemand) {
     EXPECT_EQ("@magic.Gen.{b}(@abdul1) :- \n   @magic.Gen.{b}(X),\n   Valid(X),\n   @abdul0 = "
               "1,\n   @abdul1 = (X+@abdul0).",
             toString(*magicGenClauses[0]));
+}
+
+TEST(Transformers, MagicSetFallsBackWhenStatisticsShowNoBenefit) {
+    Global glb;
+    glb.config().set("magic-transform", "*");
+    ErrorReport errorReport;
+    DebugReport debugReport(glb);
+    Own<TranslationUnit> tu = ParserDriver::parseTranslationUnit(glb,
+            R"(
+                .pragma "magic-cardinality" "Base=2,R=2"
+
+                .decl Base(X:number)
+                .decl R(X:number)
+                .decl Query(X:number)
+
+                Base(1).
+                Base(2).
+                R(X) :- Base(X).
+                Query(X) :- R(X).
+                .output Query
+            )",
+            errorReport, debugReport);
+
+    mk<MagicSetTransformer>()->apply(*tu);
+    const auto& program = tu->getProgram();
+
+    EXPECT_NE(nullptr, program.getRelation(qn("R")));
+    EXPECT_EQ(nullptr, program.getRelation(qn("R.{f}")));
+    EXPECT_EQ(nullptr, program.getRelation(qn("@magic.R.{f}")));
+}
+
+TEST(Transformers, MagicSetKeepsPlanWhenStatisticsShowBenefit) {
+    Global glb;
+    glb.config().set("magic-transform", "*");
+    ErrorReport errorReport;
+    DebugReport debugReport(glb);
+    Own<TranslationUnit> tu = ParserDriver::parseTranslationUnit(glb,
+            R"(
+                .pragma "magic-cardinality" "Demand=1,Edge=100,R=100"
+                .pragma "magic-fanout" "Edge:0=1"
+
+                .decl Demand(X:number)
+                .decl Edge(X:number, Z:number)
+                .decl R(X:number, Z:number)
+                .decl Query(Z:number)
+
+                R(X, Z) :- Edge(X, Z).
+                Query(Z) :- Demand(X), R(X, Z).
+                .output Query
+            )",
+            errorReport, debugReport);
+
+    mk<MagicSetTransformer>()->apply(*tu);
+    const auto& program = tu->getProgram();
+
+    EXPECT_NE(nullptr, program.getRelation(qn("R.{bf}")));
+    EXPECT_NE(nullptr, program.getRelation(qn("@magic.R.{bf}")));
+    EXPECT_EQ(nullptr, program.getRelation(qn("R")));
+}
+
+TEST(Transformers, MagicSetFallsBackWhenRecursiveDemandPlanCannotBeEstimated) {
+    Global glb;
+    glb.config().set("magic-transform", "*");
+    ErrorReport errorReport;
+    DebugReport debugReport(glb);
+    Own<TranslationUnit> tu = ParserDriver::parseTranslationUnit(glb,
+            R"(
+                .pragma "magic-cardinality" "nat=11,succ=10,add=11,mul=11,candidate=9,prod=5,prime=4"
+
+                .decl nat(x:number)
+                .decl prime(x:number)
+                .decl succ(a:number, b:number)
+                .decl add(a:number, b:number, r:number)
+                .decl mul(a:number, b:number, r:number)
+                .decl candidate(x:number)
+                .decl prod(x:number)
+
+                nat(0).
+                nat(x + 1) :- nat(x), x < 10.
+                succ(a, b) :- nat(a), nat(b), b = a + 1.
+                add(a, 0, a) :- nat(a).
+                add(a, b, r) :- succ(pb, b), add(a, pb, pr), succ(pr, r).
+                mul(a, 0, 0) :- nat(a).
+                mul(a, b, r) :- succ(pb, b), mul(a, pb, pr), add(a, pr, r).
+                candidate(x) :- nat(x), x != 0, x != 1.
+                prod(x) :- candidate(a), candidate(b), mul(a, b, x).
+                prime(x) :- candidate(x), !prod(x).
+
+                .output prime
+            )",
+            errorReport, debugReport);
+
+    mk<MagicSetTransformer>()->apply(*tu);
+    const auto& program = tu->getProgram();
+
+    EXPECT_NE(nullptr, program.getRelation(qn("mul")));
+    EXPECT_EQ(nullptr, program.getRelation(qn("@magic.@poscopy_1.mul.{bff}")));
+    EXPECT_EQ(nullptr, program.getRelation(qn("@neglabel.prod")));
 }
 
 TEST(Transformers, MagicSetRetainsPredecessorsConnectedByEquality) {

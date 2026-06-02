@@ -835,6 +835,36 @@ TEST(Transformers, MagicSetFallsBackWhenStatisticsShowNoBenefit) {
     EXPECT_EQ(nullptr, program.getRelation(qn("@magic.R.{f}")));
 }
 
+TEST(Transformers, MagicSetCostFallbackCanBeDisabled) {
+    Global glb;
+    glb.config().set("magic-transform", "*");
+    ErrorReport errorReport;
+    DebugReport debugReport(glb);
+    Own<TranslationUnit> tu = ParserDriver::parseTranslationUnit(glb,
+            R"(
+                .pragma "magic-cost-fallback" "off"
+                .pragma "magic-cardinality" "Base=2,R=2"
+
+                .decl Base(X:number)
+                .decl R(X:number)
+                .decl Query(X:number)
+
+                Base(1).
+                Base(2).
+                R(X) :- Base(X).
+                Query(X) :- R(X).
+                .output Query
+            )",
+            errorReport, debugReport);
+
+    mk<MagicSetTransformer>()->apply(*tu);
+    const auto& program = tu->getProgram();
+
+    EXPECT_EQ(nullptr, program.getRelation(qn("R")));
+    EXPECT_NE(nullptr, program.getRelation(qn("R.{f}")));
+    EXPECT_NE(nullptr, program.getRelation(qn("@magic.R.{f}")));
+}
+
 TEST(Transformers, MagicSetKeepsPlanWhenStatisticsShowBenefit) {
     Global glb;
     glb.config().set("magic-transform", "*");

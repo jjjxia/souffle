@@ -63,6 +63,8 @@ public:
 
     bool isBetter(const Atom& lhs, const Atom& rhs, const BindingStore& bindings) const;
 
+    bool isKnownNonEmptyFactOnly(const QualifiedName& name) const;
+
 private:
     std::optional<std::size_t> getFactOnlyCardinalityUpperBound(const QualifiedName& name) const;
 
@@ -406,6 +408,11 @@ private:
     /** Get the closure of the given set of variables under appearance in the given eq constraints */
     static void addRelevantVariables(
             std::set<std::string>& variables, const std::vector<const BinaryConstraint*> eqConstraints);
+
+    /** Remove predecessors that are provably redundant independent existential atoms. */
+    static std::vector<const Atom*> selectConstrainingAtoms(const Program& program, const Atom* atom,
+            const Atom* headMagicAtom, const std::vector<const Atom*>& predecessors,
+            const std::vector<const BinaryConstraint*> eqConstraints);
 
     /** Creates the magic atom associatd with the given (rel, adornment) pair */
     static Own<Atom> createMagicAtom(const Atom* atom);

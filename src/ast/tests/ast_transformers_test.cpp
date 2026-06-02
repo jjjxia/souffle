@@ -609,6 +609,38 @@ TEST(Transformers, MagicSetAvoidsCartesianDemandForInitiallyFreeRule) {
             toString(*magicMulClauses[0]));
 }
 
+TEST(Transformers, MagicSetOmitsProvablyRedundantFactPredecessors) {
+    Global glb;
+    glb.config().set("magic-transform", "*");
+    ErrorReport errorReport;
+    DebugReport debugReport(glb);
+    Own<TranslationUnit> tu = ParserDriver::parseTranslationUnit(glb,
+            R"(
+                .decl Noise(N:number)
+                .decl Source(X:number)
+                .decl TargetSource(X:number)
+                .decl Target(X:number)
+                .decl R(X:number)
+                .decl Query(X:number)
+
+                Noise(0).
+                Source(1).
+                TargetSource(1).
+                Target(X) :- TargetSource(X).
+                R(X) :- Noise(N), Source(X), Target(X).
+                Query(X) :- R(X).
+                .output Query
+            )",
+            errorReport, debugReport);
+
+    mk<MagicSetTransformer>()->apply(*tu);
+    const auto magicTargetClauses = tu->getProgram().getClauses(qn("@magic.Target.{b}"));
+
+    ASSERT_TRUE(magicTargetClauses.size() == 1);
+    EXPECT_EQ("@magic.Target.{b}(X) :- \n   @magic.R.{f}(),\n   Source(X).",
+            toString(*magicTargetClauses[0]));
+}
+
 TEST(Transformers, MagicSetRetainsPredecessorsConnectedByEquality) {
     Global glb;
     glb.config().set("magic-transform", "*");

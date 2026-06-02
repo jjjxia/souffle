@@ -60,8 +60,37 @@ std::optional<std::size_t> MagicSetSipsCostModel::getFactOnlyCardinalityUpperBou
         const QualifiedName& name) const {
     const auto clauses = program.getClauses(name);
     if (clauses.empty()) return std::nullopt;
-    if (!std::all_of(clauses.begin(), clauses.end(),
-                [](const Clause* clause) { return clause->getBodyLiterals().empty(); })) {
+
+    auto isKnownFact = [](const Clause* clause) {
+        if (clause->getBodyLiterals().empty()) return true;
+
+        std::set<std::string> assignedVariables;
+        for (const auto* lit : clause->getBodyLiterals()) {
+            const auto* constraint = as<BinaryConstraint>(lit);
+            if (constraint == nullptr || !isEqConstraint(constraint->getBaseOperator())) return false;
+
+            const auto* lhsVariable = as<ast::Variable>(constraint->getLHS());
+            const auto* rhsVariable = as<ast::Variable>(constraint->getRHS());
+            const bool lhsAssignment = lhsVariable != nullptr && isA<Constant>(constraint->getRHS());
+            const bool rhsAssignment = rhsVariable != nullptr && isA<Constant>(constraint->getLHS());
+            if (lhsAssignment == rhsAssignment) return false;
+
+            const auto& variableName =
+                    lhsAssignment ? lhsVariable->getName() : rhsVariable->getName();
+            if (!assignedVariables.insert(variableName).second) return false;
+        }
+
+        for (const auto* arg : clause->getHead()->getArguments()) {
+            if (const auto* variable = as<ast::Variable>(arg)) {
+                if (!contains(assignedVariables, variable->getName())) return false;
+            } else if (!isA<Constant>(arg)) {
+                return false;
+            }
+        }
+        return true;
+    };
+
+    if (!std::all_of(clauses.begin(), clauses.end(), isKnownFact)) {
         return std::nullopt;
     }
     return clauses.size();
@@ -84,12 +113,20 @@ bool MagicSetSipsCostModel::isBetter(
         const Atom& lhs, const Atom& rhs, const BindingStore& bindings) const {
     const auto lhsEstimate = estimate(lhs, bindings);
     const auto rhsEstimate = estimate(rhs, bindings);
-    if (lhsEstimate.cardinalityUpperBound != rhsEstimate.cardinalityUpperBound) {
-        if (!lhsEstimate.cardinalityUpperBound.has_value()) return false;
-        if (!rhsEstimate.cardinalityUpperBound.has_value()) return true;
+    if (lhsEstimate.boundRatio != rhsEstimate.boundRatio) {
+        return lhsEstimate.boundRatio > rhsEstimate.boundRatio;
+    }
+    if (lhsEstimate.cardinalityUpperBound.has_value() &&
+            rhsEstimate.cardinalityUpperBound.has_value() &&
+            lhsEstimate.cardinalityUpperBound != rhsEstimate.cardinalityUpperBound) {
         return *lhsEstimate.cardinalityUpperBound < *rhsEstimate.cardinalityUpperBound;
     }
-    return lhsEstimate.boundRatio > rhsEstimate.boundRatio;
+    return false;
+}
+
+bool MagicSetSipsCostModel::isKnownNonEmptyFactOnly(const QualifiedName& name) const {
+    const auto cardinalityUpperBound = getFactOnlyCardinalityUpperBound(name);
+    return cardinalityUpperBound.has_value() && *cardinalityUpperBound > 0;
 }
 
 MagicSetSipsPlan::MagicSetSipsPlan(const Clause& clause) {
@@ -1259,6 +1296,49 @@ void MagicSetCoreTransformer::addRelevantVariables(
     }
 }
 
+std::vector<const Atom*> MagicSetCoreTransformer::selectConstrainingAtoms(const Program& program,
+        const Atom* atom, const Atom* headMagicAtom, const std::vector<const Atom*>& predecessors,
+        const std::vector<const BinaryConstraint*> eqConstraints) {
+    const MagicSetSipsCostModel costModel(program);
+    const auto magicAtom = createMagicAtom(atom);
+    std::vector<const Atom*> constrainingAtoms;
+
+    auto addVariables = [](std::set<std::string>& variables, const auto& node) {
+        visit(node, [&](const ast::Variable& var) { variables.insert(var.getName()); });
+    };
+
+    for (const auto* candidate : predecessors) {
+        const auto candidateArguments = candidate->getArguments();
+        const bool onlyVariableArguments = std::all_of(candidateArguments.begin(), candidateArguments.end(),
+                [](const Argument* arg) { return isA<ast::Variable>(arg); });
+        if (!onlyVariableArguments ||
+                !costModel.isKnownNonEmptyFactOnly(candidate->getQualifiedName())) {
+            constrainingAtoms.push_back(candidate);
+            continue;
+        }
+
+        std::set<std::string> candidateVariables;
+        addVariables(candidateVariables, *candidate);
+
+        std::set<std::string> externallyUsedVariables;
+        addVariables(externallyUsedVariables, *magicAtom);
+        if (headMagicAtom != nullptr) addVariables(externallyUsedVariables, *headMagicAtom);
+        addVariables(externallyUsedVariables, eqConstraints);
+        for (const auto* other : predecessors) {
+            if (other != candidate) addVariables(externallyUsedVariables, *other);
+        }
+
+        std::vector<std::string> sharedVariables;
+        std::set_intersection(candidateVariables.begin(), candidateVariables.end(),
+                externallyUsedVariables.begin(), externallyUsedVariables.end(),
+                std::back_inserter(sharedVariables));
+        if (!sharedVariables.empty()) {
+            constrainingAtoms.push_back(candidate);
+        }
+    }
+    return constrainingAtoms;
+}
+
 Own<Clause> MagicSetCoreTransformer::createMagicClause(const Atom* atom, const Atom* headMagicAtom,
         const std::vector<const Atom*>& constrainingAtoms,
         const std::vector<const BinaryConstraint*> eqConstraints) {
@@ -1327,8 +1407,10 @@ bool MagicSetCoreTransformer::transform(TranslationUnit& translationUnit) {
         const MagicSetSipsPlan sipsPlan(*clause);
         for (const auto& step : sipsPlan.getSteps()) {
             if (isAdorned(step.atom->getQualifiedName())) {
-                program.addClause(
-                        createMagicClause(step.atom, headMagicAtom.get(), step.predecessors, eqConstraints));
+                const auto constrainingAtoms = selectConstrainingAtoms(
+                        program, step.atom, headMagicAtom.get(), step.predecessors, eqConstraints);
+                program.addClause(createMagicClause(
+                        step.atom, headMagicAtom.get(), constrainingAtoms, eqConstraints));
             }
         }
 

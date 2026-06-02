@@ -45,18 +45,19 @@ class TranslationUnit;
 namespace souffle::ast::transform {
 
 /**
- * Conservative cardinality estimates for one SIPS planning step.
+ * Cardinality estimates for one SIPS planning step.
  *
  * Unknown estimates deliberately remain unknown. The planner can use exact
  * local facts and binding information without pretending that missing
- * column-level statistics are available. Schema upper bounds can be supplied
+ * column-level statistics are available. Schema estimates can be supplied
  * with `.pragma "magic-cardinality" "Relation=100,OtherRelation=10"` and
+ * `.pragma "magic-distinct" "Relation:0=50"` or direct access estimates with
  * `.pragma "magic-fanout" "Relation:0=2,Relation:0+1=1"`.
  */
 class MagicSetSipsCostModel {
 public:
     struct Estimate {
-        std::optional<double> cardinalityUpperBound;
+        std::optional<double> cardinality;
         double boundRatio;
     };
 
@@ -71,15 +72,18 @@ public:
 private:
     static std::string getAnnotationName(const QualifiedName& name);
 
-    std::optional<std::size_t> getAnnotatedCardinalityUpperBound(const QualifiedName& name) const;
+    std::optional<std::size_t> getAnnotatedCardinality(const QualifiedName& name) const;
 
-    std::optional<std::size_t> getFactOnlyCardinalityUpperBound(const QualifiedName& name) const;
+    std::optional<std::size_t> getFactOnlyCardinality(const QualifiedName& name) const;
 
-    std::optional<double> getAnnotatedFanoutUpperBound(const Atom& atom, const BindingStore& bindings) const;
+    std::optional<double> getAnnotatedDistinctValues(const Atom& atom, const BindingStore& bindings) const;
+
+    std::optional<double> getAnnotatedFanout(const Atom& atom, const BindingStore& bindings) const;
 
     const Program& program;
-    std::map<std::string, std::size_t> annotatedCardinalityUpperBounds;
-    std::map<std::string, std::map<std::set<std::size_t>, double>> annotatedFanoutUpperBounds;
+    std::map<std::string, std::size_t> annotatedCardinalities;
+    std::map<std::string, std::map<std::size_t, double>> annotatedDistinctValues;
+    std::map<std::string, std::map<std::set<std::size_t>, double>> annotatedFanouts;
 };
 
 /**

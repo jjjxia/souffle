@@ -58,4 +58,29 @@ TEST(SipsMetric, MaxRatioUsesFractionalBoundRatio) {
     EXPECT_EQ(1, order[2]);
 }
 
+TEST(SipsMetric, LeastFreeVarsCountsUnboundVariables) {
+    Global glb;
+    ErrorReport errorReport;
+    DebugReport debugReport(glb);
+    Own<TranslationUnit> tu = ParserDriver::parseTranslationUnit(glb,
+            R"(
+                .decl Seed(X:number)
+                .decl Low(Z:number, W:number)
+                .decl High(X:number, Y:number)
+                .decl Result(Y:number, Z:number, W:number)
+
+                Result(Y, Z, W) :- Seed(X), Low(Z, W), High(X, Y).
+            )",
+            errorReport, debugReport);
+
+    const auto* clause = tu->getProgram().getClauses(qn("Result"))[0];
+    const LeastFreeVarsSips metric(*tu);
+    const auto order = metric.getReordering(clause, {"Seed", "Low", "High"});
+
+    ASSERT_TRUE(order.size() == 3);
+    EXPECT_EQ(0, order[0]);
+    EXPECT_EQ(2, order[1]);
+    EXPECT_EQ(1, order[2]);
+}
+
 }  // namespace souffle::ast::test

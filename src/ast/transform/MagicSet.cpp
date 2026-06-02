@@ -349,9 +349,12 @@ bool costFallbackDisabled(const Program& program) {
     return false;
 }
 
-bool hasAnnotatedCardinalityStatistics(const Program& program) {
+bool hasAnnotatedCostStatistics(const Program& program) {
     for (const auto& pragma : program.getPragmaDirectives()) {
-        if (pragma->getkvp().first == "magic-cardinality") return true;
+        const auto& key = pragma->getkvp().first;
+        if (key == "magic-cardinality" || key == "magic-distinct" || key == "magic-fanout") {
+            return true;
+        }
     }
     return false;
 }
@@ -820,7 +823,7 @@ bool MagicSetTransformer::transform(TranslationUnit& translationUnit) {
     const auto& program = translationUnit.getProgram();
     const auto profileCardinalities = getProfileCardinalities(translationUnit);
     if (costFallbackDisabled(program) ||
-            (!hasAnnotatedCardinalityStatistics(program) && profileCardinalities.empty())) {
+            (!hasAnnotatedCostStatistics(program) && profileCardinalities.empty())) {
         return PipelineTransformer::transform(translationUnit);
     }
 

@@ -458,6 +458,41 @@ TEST(Transformers, RemoveClauseRedundancies) {
     EXPECT_EQ("q(X) :- \n   a(X).", toString(*qClauses[0]));
 }
 
+TEST(Transformers, MagicSetSipsPlanPreservesLeftPrefix) {
+    Global glb;
+    ErrorReport errorReport;
+    DebugReport debugReport(glb);
+    Own<TranslationUnit> tu = ParserDriver::parseTranslationUnit(glb,
+            R"(
+                .decl A(X:number)
+                .decl B(Y:number, Z:number)
+                .decl C(Z:number, W:number)
+                .decl R(X:number, W:number)
+
+                R(X, W) :- A(X), X = Y, B(Y, Z), C(Z, W).
+            )",
+            errorReport, debugReport);
+
+    const auto* clause = tu->getProgram().getClauses(qn("R"))[0];
+    const MagicSetSipsPlan plan(*clause);
+    const auto& steps = plan.getSteps();
+
+    EXPECT_EQ(4, plan.getOrderedLiterals().size());
+    ASSERT_TRUE(steps.size() == 3);
+
+    EXPECT_EQ("A(X)", toString(*steps[0].atom));
+    EXPECT_TRUE(steps[0].predecessors.empty());
+
+    EXPECT_EQ("B(Y,Z)", toString(*steps[1].atom));
+    ASSERT_TRUE(steps[1].predecessors.size() == 1);
+    EXPECT_EQ("A(X)", toString(*steps[1].predecessors[0]));
+
+    EXPECT_EQ("C(Z,W)", toString(*steps[2].atom));
+    ASSERT_TRUE(steps[2].predecessors.size() == 2);
+    EXPECT_EQ("A(X)", toString(*steps[2].predecessors[0]));
+    EXPECT_EQ("B(Y,Z)", toString(*steps[2].predecessors[1]));
+}
+
 /**
  * Test the magic-set transformation on an example that covers all subtransformers, namely:
  *      (1) NormaliseDatabaseTransformer

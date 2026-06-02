@@ -55,6 +55,17 @@ using NegativeLabellingTransformer =
 using PositiveLabellingTransformer =
         MagicSetTransformer::LabelDatabaseTransformer::PositiveLabellingTransformer;
 
+MagicSetSipsPlan::MagicSetSipsPlan(const Clause& clause) {
+    std::vector<const Atom*> predecessors;
+    for (const auto* lit : clause.getBodyLiterals()) {
+        orderedLiterals.push_back(lit);
+        if (const auto* atom = as<Atom>(lit)) {
+            steps.push_back({atom, predecessors});
+            predecessors.push_back(atom);
+        }
+    }
+}
+
 UnorderedQualifiedNameSet MagicSetTransformer::getTriviallyIgnoredRelations(const TranslationUnit& tu) {
     const auto& program = tu.getProgram();
     const auto& ioTypes = tu.getAnalysis<analysis::IOTypeAnalysis>();
@@ -679,7 +690,8 @@ Own<Clause> AdornDatabaseTransformer::adornClause(const Clause* clause, const st
 
     // Add in adorned body literals
     VecOwn<Literal> adornedBodyLiterals;
-    for (const auto* lit : clause->getBodyLiterals()) {
+    const MagicSetSipsPlan sipsPlan(*clause);
+    for (const auto* lit : sipsPlan.getOrderedLiterals()) {
         if (const auto* negation = as<Negation>(lit)) {
             // Negated atoms should not be adorned, but their clauses should be anyway
             const auto negatedAtomName = negation->getAtom()->getQualifiedName();
@@ -1091,11 +1103,15 @@ void MagicSetCoreTransformer::addRelevantVariables(
     }
 }
 
-Own<Clause> MagicSetCoreTransformer::createMagicClause(const Atom* atom,
-        const VecOwn<Atom>& constrainingAtoms, const std::vector<const BinaryConstraint*> eqConstraints) {
+Own<Clause> MagicSetCoreTransformer::createMagicClause(const Atom* atom, const Atom* headMagicAtom,
+        const std::vector<const Atom*>& constrainingAtoms,
+        const std::vector<const BinaryConstraint*> eqConstraints) {
     auto magicClause = mk<Clause>(createMagicAtom(atom));
     // Add in all constraining atoms
-    magicClause->setBodyLiterals(clone<Literal>(constrainingAtoms));
+    if (headMagicAtom != nullptr) {
+        magicClause->addToBody(clone(headMagicAtom));
+    }
+    magicClause->addToBody(clone<Literal>(constrainingAtoms));
     auto magicHead = magicClause->getHead();
 
     // Get the set of all variables that will be relevant to the magic clause
@@ -1145,20 +1161,18 @@ bool MagicSetCoreTransformer::transform(TranslationUnit& translationUnit) {
 
         // (1) Add the associated magic rules
         auto eqConstraints = getBindingEqualityConstraints(clause);
-        VecOwn<Atom> atomsToTheLeft;
+        Own<Atom> headMagicAtom;
         if (adorned) {
             // Add the specialising head atom
             // Output relations are not specialised, and so the head will not contribute to specialisation
-            atomsToTheLeft.push_back(createMagicAtom(clause->getHead()));
+            headMagicAtom = createMagicAtom(clause->getHead());
         }
 
-        for (const auto* lit : clause->getBodyLiterals()) {
-            if (auto* atom = as<Atom>(lit)) {
-                if (isAdorned(atom->getQualifiedName())) {
-                    program.addClause(createMagicClause(atom, atomsToTheLeft, eqConstraints));
-                }
-
-                atomsToTheLeft.push_back(clone(atom));
+        const MagicSetSipsPlan sipsPlan(*clause);
+        for (const auto& step : sipsPlan.getSteps()) {
+            if (isAdorned(step.atom->getQualifiedName())) {
+                program.addClause(
+                        createMagicClause(step.atom, headMagicAtom.get(), step.predecessors, eqConstraints));
             }
         }
 

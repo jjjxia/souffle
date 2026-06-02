@@ -42,6 +42,36 @@ class TranslationUnit;
 namespace souffle::ast::transform {
 
 /**
+ * A SIPS plan for one clause.
+ *
+ * Each step records a body atom together with the atoms that precede it in the
+ * chosen sideways information-passing strategy. The initial implementation
+ * deliberately preserves the historical left-to-right strategy. Keeping the
+ * plan explicit separates SIPS planning from the later AST rewrite.
+ */
+class MagicSetSipsPlan {
+public:
+    struct Step {
+        const Atom* atom;
+        std::vector<const Atom*> predecessors;
+    };
+
+    explicit MagicSetSipsPlan(const Clause& clause);
+
+    const std::vector<const Literal*>& getOrderedLiterals() const {
+        return orderedLiterals;
+    }
+
+    const std::vector<Step>& getSteps() const {
+        return steps;
+    }
+
+private:
+    std::vector<const Literal*> orderedLiterals;
+    std::vector<Step> steps;
+};
+
+/**
  * Magic Set Transformation.
  * Involves four stages:
  *      (1) NormaliseDatabaseTransformer, for assumptions to hold
@@ -324,7 +354,8 @@ private:
     static Own<Atom> createMagicAtom(const Atom* atom);
 
     /** Creates the magic clause centred around the given magic atom */
-    static Own<Clause> createMagicClause(const Atom* atom, const VecOwn<Atom>& constrainingAtoms,
+    static Own<Clause> createMagicClause(const Atom* atom, const Atom* headMagicAtom,
+            const std::vector<const Atom*>& constrainingAtoms,
             const std::vector<const BinaryConstraint*> eqConstraints);
 };
 

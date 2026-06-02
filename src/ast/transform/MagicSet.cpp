@@ -122,9 +122,18 @@ MagicSetSipsCostModel::MagicSetSipsCostModel(const Program& program) : program(p
     }
 }
 
+std::string MagicSetSipsCostModel::getAnnotationName(const QualifiedName& name) {
+    auto result = name.toString();
+    const auto adornment = result.rfind(".{");
+    if (adornment != std::string::npos && result.back() == '}') {
+        result.erase(adornment);
+    }
+    return result;
+}
+
 std::optional<std::size_t> MagicSetSipsCostModel::getAnnotatedCardinalityUpperBound(
         const QualifiedName& name) const {
-    const auto annotation = annotatedCardinalityUpperBounds.find(name.toString());
+    const auto annotation = annotatedCardinalityUpperBounds.find(getAnnotationName(name));
     return annotation == annotatedCardinalityUpperBounds.end()
                    ? std::nullopt
                    : std::optional<std::size_t>(annotation->second);
@@ -172,7 +181,7 @@ std::optional<std::size_t> MagicSetSipsCostModel::getFactOnlyCardinalityUpperBou
 
 std::optional<double> MagicSetSipsCostModel::getAnnotatedFanoutUpperBound(
         const Atom& atom, const BindingStore& bindings) const {
-    const auto relationAnnotations = annotatedFanoutUpperBounds.find(atom.getQualifiedName().toString());
+    const auto relationAnnotations = annotatedFanoutUpperBounds.find(getAnnotationName(atom.getQualifiedName()));
     if (relationAnnotations == annotatedFanoutUpperBounds.end()) return std::nullopt;
 
     std::set<std::size_t> boundFields;
@@ -1402,11 +1411,12 @@ void MagicSetCoreTransformer::addRelevantVariables(
 }
 
 std::vector<const Atom*> MagicSetCoreTransformer::selectConstrainingAtoms(const Program& program,
-        const Atom* atom, const Atom* headMagicAtom, const std::vector<const Atom*>& predecessors,
+        const Atom* atom, const Clause* clause, const Atom* headMagicAtom,
+        const std::vector<const Atom*>& predecessors,
         const std::vector<const BinaryConstraint*> eqConstraints) {
     const MagicSetSipsCostModel costModel(program);
     const auto magicAtom = createMagicAtom(atom);
-    std::vector<const Atom*> constrainingAtoms;
+    std::vector<const Atom*> staticallyNecessaryAtoms;
 
     auto addVariables = [](std::set<std::string>& variables, const auto& node) {
         visit(node, [&](const ast::Variable& var) { variables.insert(var.getName()); });
@@ -1418,7 +1428,7 @@ std::vector<const Atom*> MagicSetCoreTransformer::selectConstrainingAtoms(const 
                 [](const Argument* arg) { return isA<ast::Variable>(arg); });
         if (!onlyVariableArguments ||
                 !costModel.isKnownNonEmptyFactOnly(candidate->getQualifiedName())) {
-            constrainingAtoms.push_back(candidate);
+            staticallyNecessaryAtoms.push_back(candidate);
             continue;
         }
 
@@ -1438,6 +1448,61 @@ std::vector<const Atom*> MagicSetCoreTransformer::selectConstrainingAtoms(const 
                 externallyUsedVariables.begin(), externallyUsedVariables.end(),
                 std::back_inserter(sharedVariables));
         if (!sharedVariables.empty()) {
+            staticallyNecessaryAtoms.push_back(candidate);
+        }
+    }
+
+    auto isSafeMagicRule = [&](const std::vector<const Atom*>& context) {
+        BindingStore variableBindings(clause);
+        if (headMagicAtom != nullptr) {
+            visit(*headMagicAtom, [&](const ast::Variable& var) {
+                variableBindings.bindVariableWeakly(var.getName());
+            });
+        }
+        visit(context, [&](const ast::Variable& var) {
+            variableBindings.bindVariableStrongly(var.getName());
+        });
+        bool safe = true;
+        for (const auto* arg : magicAtom->getArguments()) {
+            safe &= variableBindings.isBound(arg);
+        }
+        return safe;
+    };
+
+    auto estimateTargetInContext = [&](const std::vector<const Atom*>& context) {
+        BindingStore variableBindings(clause);
+        if (headMagicAtom != nullptr) {
+            visit(*headMagicAtom, [&](const ast::Variable& var) {
+                variableBindings.bindVariableWeakly(var.getName());
+            });
+        }
+        visit(context, [&](const ast::Variable& var) {
+            variableBindings.bindVariableStrongly(var.getName());
+        });
+        return costModel.estimate(*atom, variableBindings).cardinalityUpperBound;
+    };
+
+    // Walk the potential magic set from left to right. Previously selected
+    // atoms and the unvisited suffix form the optimistic context described by
+    // the SIPS cost model: retain the candidate only if it further narrows the
+    // target estimate. Unknown estimates remain conservative.
+    std::vector<const Atom*> constrainingAtoms;
+    for (std::size_t i = 0; i < staticallyNecessaryAtoms.size(); i++) {
+        const auto* candidate = staticallyNecessaryAtoms[i];
+        auto contextWithoutCandidate = constrainingAtoms;
+        contextWithoutCandidate.insert(contextWithoutCandidate.end(),
+                staticallyNecessaryAtoms.begin() + i + 1, staticallyNecessaryAtoms.end());
+        if (!isSafeMagicRule(contextWithoutCandidate)) {
+            constrainingAtoms.push_back(candidate);
+            continue;
+        }
+
+        auto contextWithCandidate = contextWithoutCandidate;
+        contextWithCandidate.push_back(candidate);
+        const auto estimateWithoutCandidate = estimateTargetInContext(contextWithoutCandidate);
+        const auto estimateWithCandidate = estimateTargetInContext(contextWithCandidate);
+        if (!estimateWithoutCandidate.has_value() || !estimateWithCandidate.has_value() ||
+                *estimateWithCandidate < *estimateWithoutCandidate) {
             constrainingAtoms.push_back(candidate);
         }
     }
@@ -1513,7 +1578,7 @@ bool MagicSetCoreTransformer::transform(TranslationUnit& translationUnit) {
         for (const auto& step : sipsPlan.getSteps()) {
             if (isAdorned(step.atom->getQualifiedName())) {
                 const auto constrainingAtoms = selectConstrainingAtoms(
-                        program, step.atom, headMagicAtom.get(), step.predecessors, eqConstraints);
+                        program, step.atom, clause, headMagicAtom.get(), step.predecessors, eqConstraints);
                 program.addClause(createMagicClause(
                         step.atom, headMagicAtom.get(), constrainingAtoms, eqConstraints));
             }

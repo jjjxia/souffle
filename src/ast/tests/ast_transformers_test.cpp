@@ -693,6 +693,73 @@ TEST(Transformers, MagicSetOmitsProvablyRedundantFactPredecessors) {
             toString(*magicTargetClauses[0]));
 }
 
+TEST(Transformers, MagicSetOmitsPredecessorsThatDoNotImproveTargetEstimate) {
+    Global glb;
+    glb.config().set("magic-transform", "*");
+    ErrorReport errorReport;
+    DebugReport debugReport(glb);
+    Own<TranslationUnit> tu = ParserDriver::parseTranslationUnit(glb,
+            R"(
+                .pragma "magic-cardinality" "Noise=1,Target=10"
+                .pragma "magic-fanout" "Target:0=2"
+
+                .decl Source(X:number)
+                .decl NoiseSource(N:number)
+                .decl Noise(N:number)
+                .decl TargetSource(X:number, Z:number)
+                .decl Target(X:number, Z:number)
+                .decl R(X:number, Z:number)
+                .decl Query(Z:number)
+
+                Source(1).
+                NoiseSource(0).
+                TargetSource(1, 2).
+                Noise(N) :- NoiseSource(N).
+                Target(X, Z) :- TargetSource(X, Z).
+                R(X, Z) :- Source(X), Noise(N), Target(X, Z).
+                Query(Z) :- R(X, Z).
+                .output Query
+            )",
+            errorReport, debugReport);
+
+    mk<MagicSetTransformer>()->apply(*tu);
+    const auto magicTargetClauses = tu->getProgram().getClauses(qn("@magic.Target.{bf}"));
+
+    ASSERT_TRUE(magicTargetClauses.size() == 1);
+    EXPECT_EQ("@magic.Target.{bf}(X) :- \n   @magic.R.{ff}(),\n   Source(X).",
+            toString(*magicTargetClauses[0]));
+}
+
+TEST(Transformers, MagicSetRetainsStrongBindingPredecessorsForFunctorDemand) {
+    Global glb;
+    glb.config().set("magic-transform", "*");
+    ErrorReport errorReport;
+    DebugReport debugReport(glb);
+    Own<TranslationUnit> tu = ParserDriver::parseTranslationUnit(glb,
+            R"(
+                .decl Seed(X:number)
+                .decl Valid(X:number)
+                .decl Gen(X:number)
+                .decl Query()
+
+                Seed(2).
+                Valid(1).
+                Gen(X) :- Seed(X).
+                Gen(X) :- Gen(X + 1), Valid(X).
+                Query() :- Gen(0).
+                .output Query
+            )",
+            errorReport, debugReport);
+
+    mk<MagicSetTransformer>()->apply(*tu);
+    const auto magicGenClauses = tu->getProgram().getClauses(qn("@magic.Gen.{b}"));
+
+    ASSERT_TRUE(magicGenClauses.size() == 2);
+    EXPECT_EQ("@magic.Gen.{b}(@abdul1) :- \n   @magic.Gen.{b}(X),\n   Valid(X),\n   @abdul0 = "
+              "1,\n   @abdul1 = (X+@abdul0).",
+            toString(*magicGenClauses[0]));
+}
+
 TEST(Transformers, MagicSetRetainsPredecessorsConnectedByEquality) {
     Global glb;
     glb.config().set("magic-transform", "*");
@@ -1101,27 +1168,25 @@ TEST(Transformers, MagicSetComprehensive) {
             {"Query", {"Query(X) :- \n   BaseOne(X),\n   D.{b}(X),\n   A.{b}(X)."}},
 
             // Magic rules
-            {"@magic.A.{b}", {"@magic.A.{b}(X) :- \n   @magic.B.{b}(X),\n   BaseTwo(X).",
-                                     "@magic.A.{b}(X) :- \n   BaseOne(X),\n   D.{b}(X).",
-                                     "@magic.A.{b}(X) :- \n   @magic.D.{b}(X),\n   BaseOne(X)."}},
-            {"@magic.B.{b}", {"@magic.B.{b}(X) :- \n   @magic.A.{b}(X),\n   BaseOne(X)."}},
+            {"@magic.A.{b}", {"@magic.A.{b}(X) :- \n   @magic.B.{b}(X).",
+                                     "@magic.A.{b}(X) :- \n   D.{b}(X).",
+                                     "@magic.A.{b}(X) :- \n   @magic.D.{b}(X)."}},
+            {"@magic.B.{b}", {"@magic.B.{b}(X) :- \n   @magic.A.{b}(X)."}},
             {"@magic.D.{b}", {"@magic.D.{b}(X) :- \n   BaseOne(X)."}},
             {"@magic.@poscopy_1.A.{b}", {"@magic.@poscopy_1.A.{b}(X) :- \n   BaseTwo(X),\n   @abdul0 = 1.",
                                                 "@magic.@poscopy_1.A.{b}(X) :- \n   "
-                                                "@magic.@poscopy_1.B.{b}(X),\n   BaseTwo(X)."}},
+                                                "@magic.@poscopy_1.B.{b}(X)."}},
             {"@magic.@poscopy_2.A.{b}", {"@magic.@poscopy_2.A.{b}(X) :- \n   BaseTwo(X),\n   @abdul0 = 0.",
                                                 "@magic.@poscopy_2.A.{b}(X) :- \n   "
-                                                "@magic.@poscopy_2.B.{b}(X),\n   BaseTwo(X)."}},
+                                                "@magic.@poscopy_2.B.{b}(X)."}},
             {"@magic.@poscopy_1.B.{b}",
-                    {"@magic.@poscopy_1.B.{b}(X) :- \n   BaseTwo(X),\n   @poscopy_1.A.{b}(X),\n   @abdul0 = "
+                    {"@magic.@poscopy_1.B.{b}(X) :- \n   @poscopy_1.A.{b}(X),\n   @abdul0 = "
                      "1.",
-                            "@magic.@poscopy_1.B.{b}(X) :- \n   @magic.@poscopy_1.A.{b}(X),\n   "
-                            "BaseOne(X)."}},
+                            "@magic.@poscopy_1.B.{b}(X) :- \n   @magic.@poscopy_1.A.{b}(X)."}},
             {"@magic.@poscopy_2.B.{b}",
-                    {"@magic.@poscopy_2.B.{b}(X) :- \n   BaseTwo(X),\n   @poscopy_2.A.{b}(X),\n   @abdul0 = "
+                    {"@magic.@poscopy_2.B.{b}(X) :- \n   @poscopy_2.A.{b}(X),\n   @abdul0 = "
                      "0.",
-                            "@magic.@poscopy_2.B.{b}(X) :- \n   @magic.@poscopy_2.A.{b}(X),\n   "
-                            "BaseOne(X)."}},
+                            "@magic.@poscopy_2.B.{b}(X) :- \n   @magic.@poscopy_2.A.{b}(X)."}},
     });
     checkRelMapEq(finalProgram, mappifyRelations(program));
 }

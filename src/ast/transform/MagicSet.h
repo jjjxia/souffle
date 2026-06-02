@@ -69,6 +69,8 @@ public:
     bool isKnownNonEmptyFactOnly(const QualifiedName& name) const;
 
 private:
+    static std::string getAnnotationName(const QualifiedName& name);
+
     std::optional<std::size_t> getAnnotatedCardinalityUpperBound(const QualifiedName& name) const;
 
     std::optional<std::size_t> getFactOnlyCardinalityUpperBound(const QualifiedName& name) const;
@@ -86,8 +88,9 @@ private:
  * Each step records a body atom together with the atoms that precede it in the
  * chosen sideways information-passing strategy. The constructor preserves an
  * existing clause order for the core AST rewrite. createBindingAware() chooses
- * an order during adornment. Predecessors conservatively remain the complete
- * planned prefix until formula-level cardinality estimates are available.
+ * an order during adornment. The core rewrite can use formula-level
+ * cardinality estimates to remove predecessors that do not further constrain
+ * the target atom.
  */
 class MagicSetSipsPlan {
 public:
@@ -418,9 +421,9 @@ private:
     static void addRelevantVariables(
             std::set<std::string>& variables, const std::vector<const BinaryConstraint*> eqConstraints);
 
-    /** Remove predecessors that are provably redundant independent existential atoms. */
+    /** Remove predecessors that do not further constrain the target atom. */
     static std::vector<const Atom*> selectConstrainingAtoms(const Program& program, const Atom* atom,
-            const Atom* headMagicAtom, const std::vector<const Atom*>& predecessors,
+            const Clause* clause, const Atom* headMagicAtom, const std::vector<const Atom*>& predecessors,
             const std::vector<const BinaryConstraint*> eqConstraints);
 
     /** Creates the magic atom associatd with the given (rel, adornment) pair */

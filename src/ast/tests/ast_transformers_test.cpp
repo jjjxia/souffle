@@ -1150,6 +1150,40 @@ TEST(Transformers, MagicSetProjectsDemandFieldsByFanoutEstimate) {
     EXPECT_EQ("@magic.Q.{bf}(X) :- \n   P(X,Y).", toString(*magicQClauses[0]));
 }
 
+TEST(Transformers, MagicSetRetainsDemandFieldsWithCardinalityOnlyEstimate) {
+    Global glb;
+    glb.config().set("magic-transform", "*");
+    ErrorReport errorReport;
+    DebugReport debugReport(glb);
+    Own<TranslationUnit> tu = ParserDriver::parseTranslationUnit(glb,
+            R"(
+                .pragma "magic-cost-fallback" "off"
+                .pragma "magic-cardinality" "Q=100"
+
+                .decl P(X:number, Y:number)
+                .decl QSource(X:number, Y:number)
+                .decl Q(X:number, Y:number)
+                .decl Query(X:number, Y:number)
+
+                P(1, 1).
+                QSource(1, 1).
+                Q(X, Y) :- QSource(X, Y).
+                Query(X, Y) :- P(X, Y), Q(X, Y).
+                .output Query
+            )",
+            errorReport, debugReport);
+
+    mk<MagicSetTransformer>()->apply(*tu);
+    const auto& program = tu->getProgram();
+
+    EXPECT_NE(nullptr, program.getRelation(qn("Q.{bb}")));
+    EXPECT_EQ(nullptr, program.getRelation(qn("Q.{bf}")));
+    const auto magicQClauses = program.getClauses(qn("@magic.Q.{bb}"));
+    EXPECT_EQ(1, magicQClauses.size());
+    if (magicQClauses.empty()) return;
+    EXPECT_EQ("@magic.Q.{bb}(X,Y) :- \n   P(X,Y).", toString(*magicQClauses[0]));
+}
+
 TEST(Transformers, MagicSetRetainsDemandFieldsWithoutGuaranteedEquality) {
     Global glb;
     glb.config().set("magic-transform", "*");

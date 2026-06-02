@@ -72,10 +72,6 @@ public:
 
     bool isKnownNonEmptyFactOnly(const QualifiedName& name) const;
 
-    bool hasSchemaStatistics() const {
-        return !annotatedCardinalities.empty();
-    }
-
 private:
     static std::string getAnnotationName(const QualifiedName& name);
 

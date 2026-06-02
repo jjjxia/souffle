@@ -570,6 +570,24 @@ TEST(Transformers, MagicSetSipsPlanUsesAnnotatedCardinality) {
     EXPECT_EQ("Large(X)", toString(*steps[1].atom));
 }
 
+TEST(Transformers, MagicSetCostModelUsesProfileCardinalityForCopiedRelations) {
+    Global glb;
+    ErrorReport errorReport;
+    DebugReport debugReport(glb);
+    Own<TranslationUnit> tu = ParserDriver::parseTranslationUnit(glb,
+            R"(
+                .decl Base(X:number)
+            )",
+            errorReport, debugReport);
+
+    const MagicSetSipsCostModel costModel(tu->getProgram(), {{"Base", 100}});
+
+    EXPECT_EQ(std::optional<double>(100), costModel.estimateCardinality(qn("Base.{b}")));
+    EXPECT_EQ(std::optional<double>(100), costModel.estimateCardinality(qn("@poscopy_1.Base.{b}")));
+    EXPECT_EQ(std::optional<double>(100), costModel.estimateCardinality(qn("@neglabel.Base")));
+    EXPECT_EQ(std::nullopt, costModel.estimateCardinality(qn("@magic.Base.{b}")));
+}
+
 TEST(Transformers, MagicSetSipsPlanUsesAnnotatedFanout) {
     Global glb;
     ErrorReport errorReport;

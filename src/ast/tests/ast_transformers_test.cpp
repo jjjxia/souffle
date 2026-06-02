@@ -1193,6 +1193,38 @@ TEST(Transformers, MagicSetRetainsPredecessorsConnectedByEquality) {
             toString(*magicTargetClauses[0]));
 }
 
+TEST(Transformers, MagicSetOmitsUnconstrainingRightSideEquality) {
+    Global glb;
+    glb.config().set("magic-transform", "*");
+    ErrorReport errorReport;
+    DebugReport debugReport(glb);
+    Own<TranslationUnit> tu = ParserDriver::parseTranslationUnit(glb,
+            R"(
+                .pragma "magic-cost-fallback" "off"
+
+                .decl TargetSource(Y:number)
+                .decl Target(Y:number)
+                .decl Other(Z:number)
+                .decl R(Y:number)
+                .decl Query()
+
+                TargetSource(1).
+                Other(1).
+                Target(Y) :- TargetSource(Y).
+                R(Y) :- Target(Y), Y = Z, Other(Z).
+                Query() :- R(1).
+                .output Query
+            )",
+            errorReport, debugReport);
+
+    mk<MagicSetTransformer>()->apply(*tu);
+    const auto magicTargetClauses = tu->getProgram().getClauses(qn("@magic.Target.{b}"));
+
+    EXPECT_EQ(1, magicTargetClauses.size());
+    if (magicTargetClauses.empty()) return;
+    EXPECT_EQ("@magic.Target.{b}(Y) :- \n   @magic.R.{b}(Y).", toString(*magicTargetClauses[0]));
+}
+
 TEST(Transformers, MagicSetProjectsGuaranteedEqualDemandFields) {
     Global glb;
     glb.config().set("magic-transform", "*");

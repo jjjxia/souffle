@@ -1773,6 +1773,34 @@ Own<Atom> MagicSetCoreTransformer::createMagicAtom(const Atom* atom) {
 
 void MagicSetCoreTransformer::addRelevantVariables(
         std::set<std::string>& variables, const std::vector<const BinaryConstraint*> eqConstraints) {
+    // Variables constrained by constants or by chains that eventually reach constants may be introduced into
+    // magic rules. Plain variable-variable equalities to right-side atoms do not constrain the demand on their
+    // own, so they should not introduce otherwise irrelevant variables.
+    std::set<std::string> constrainedVariables;
+    auto allVariablesConstrained = [&](const Argument* arg) {
+        bool constrained = true;
+        visit(*arg, [&](const ast::Variable& var) {
+            constrained &= contains(constrainedVariables, var.getName());
+        });
+        return constrained;
+    };
+
+    bool constrainedFixpointReached = false;
+    while (!constrainedFixpointReached) {
+        constrainedFixpointReached = true;
+        for (const auto* eqConstraint : eqConstraints) {
+            auto addConstrainedVariable = [&](const Argument* lhs, const Argument* rhs) {
+                const auto* lhsVar = as<ast::Variable>(lhs);
+                if (lhsVar == nullptr || contains(constrainedVariables, lhsVar->getName())) return true;
+                if (!allVariablesConstrained(rhs)) return true;
+                constrainedVariables.insert(lhsVar->getName());
+                return false;
+            };
+            constrainedFixpointReached &= addConstrainedVariable(eqConstraint->getLHS(), eqConstraint->getRHS());
+            constrainedFixpointReached &= addConstrainedVariable(eqConstraint->getRHS(), eqConstraint->getLHS());
+        }
+    }
+
     // Helper method to check if all variables in an argument are bound
     auto isFullyBound = [&](const Argument* arg) {
         bool fullyBound = true;
@@ -1788,6 +1816,9 @@ void MagicSetCoreTransformer::addRelevantVariables(
         // if the rhs is fully bound, lhs is now bound
         if (!contains(variables, lhsVar->getName())) {
             if (isFullyBound(rhs)) {
+                if (isA<ast::Variable>(rhs) && !contains(constrainedVariables, lhsVar->getName())) {
+                    return true;
+                }
                 variables.insert(lhsVar->getName());
                 return false;
             } else {
@@ -1937,6 +1968,9 @@ Own<Clause> MagicSetCoreTransformer::createMagicClause(const Atom* atom, const A
     std::set<std::string> relevantVariables;
     visit(constrainingAtoms, [&](const ast::Variable& var) { relevantVariables.insert(var.getName()); });
     visit(*magicHead, [&](const ast::Variable& var) { relevantVariables.insert(var.getName()); });
+    if (headMagicAtom != nullptr) {
+        visit(*headMagicAtom, [&](const ast::Variable& var) { relevantVariables.insert(var.getName()); });
+    }
     addRelevantVariables(relevantVariables, eqConstraints);
 
     // Add in all eq constraints containing ONLY relevant variables

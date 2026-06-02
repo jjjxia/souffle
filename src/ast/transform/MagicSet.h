@@ -68,6 +68,12 @@ public:
 
     std::optional<double> estimateCardinality(const QualifiedName& name) const;
 
+    std::optional<double> estimateAdornment(
+            const QualifiedName& name, std::size_t arity, const std::string& adornmentMarker) const;
+
+    bool hasBindingSensitiveAdornmentEstimate(
+            const QualifiedName& name, std::size_t arity, const std::string& adornmentMarker) const;
+
     bool isBetter(const Atom& lhs, const Atom& rhs, const BindingStore& bindings) const;
 
     bool isKnownNonEmptyFactOnly(const QualifiedName& name) const;
@@ -387,12 +393,12 @@ private:
     }
 
     /**
-     * Remove bound fields that are provably equal to an earlier bound field in every definition of the
-     * relation. This is a conservative BoundVariables/projection step: a field is removed from the
-     * demand relation only when all defining rules guarantee that it carries no information beyond an
-     * earlier bound field.
+     * Remove bound fields that do not improve the estimated target access. This is a conservative
+     * BoundVariables/projection step: equality-proven redundant fields are removed without statistics, and
+     * cardinality/fanout annotations may remove additional fields when the estimated access cardinality does
+     * not increase.
      */
-    static std::string projectGuaranteedEqualities(
+    static std::string projectBoundVariables(
             const Program& program, const QualifiedName& relName, const std::string& adornmentMarker);
 
     /** Returns the adorned version of a clause. */

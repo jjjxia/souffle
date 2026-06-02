@@ -284,6 +284,86 @@ std::optional<double> MagicSetSipsCostModel::estimateCardinality(const Qualified
     return cardinality;
 }
 
+std::optional<double> MagicSetSipsCostModel::estimateAdornment(
+        const QualifiedName& name, std::size_t arity, const std::string& adornmentMarker) const {
+    assert((adornmentMarker.empty() || adornmentMarker.length() == arity) &&
+            "adornment marker should correspond to relation arity");
+
+    auto cardinality = estimateCardinality(name);
+    std::set<std::size_t> boundFields;
+    for (std::size_t i = 0; i < adornmentMarker.length(); i++) {
+        if (adornmentMarker[i] == 'b') boundFields.insert(i);
+    }
+
+    const auto annotationName = getAnnotationName(name);
+    const auto relationDistinctValues = annotatedDistinctValues.find(annotationName);
+    if (cardinality.has_value() && relationDistinctValues != annotatedDistinctValues.end()) {
+        std::optional<double> distinctValues;
+        for (const auto field : boundFields) {
+            const auto annotation = relationDistinctValues->second.find(field);
+            if (annotation != relationDistinctValues->second.end()) {
+                distinctValues = std::max(distinctValues.value_or(annotation->second), annotation->second);
+            }
+        }
+        if (distinctValues.has_value()) {
+            cardinality = *cardinality / *distinctValues;
+        }
+    }
+
+    const auto relationFanouts = annotatedFanouts.find(annotationName);
+    if (relationFanouts != annotatedFanouts.end()) {
+        std::optional<double> fanout;
+        for (const auto& [annotatedFields, annotatedFanout] : relationFanouts->second) {
+            if (std::includes(boundFields.begin(), boundFields.end(), annotatedFields.begin(),
+                        annotatedFields.end())) {
+                fanout = std::min(fanout.value_or(annotatedFanout), annotatedFanout);
+            }
+        }
+        if (fanout.has_value()) {
+            cardinality = std::min(cardinality.value_or(*fanout), *fanout);
+        }
+    }
+
+    if (boundFields.size() == arity) {
+        cardinality = std::min(cardinality.value_or(1), 1.0);
+    }
+    return cardinality;
+}
+
+bool MagicSetSipsCostModel::hasBindingSensitiveAdornmentEstimate(
+        const QualifiedName& name, std::size_t arity, const std::string& adornmentMarker) const {
+    assert((adornmentMarker.empty() || adornmentMarker.length() == arity) &&
+            "adornment marker should correspond to relation arity");
+
+    std::set<std::size_t> boundFields;
+    for (std::size_t i = 0; i < adornmentMarker.length(); i++) {
+        if (adornmentMarker[i] == 'b') boundFields.insert(i);
+    }
+    if (boundFields.size() == arity) return true;
+
+    const auto annotationName = getAnnotationName(name);
+    const auto relationDistinctValues = annotatedDistinctValues.find(annotationName);
+    if (estimateCardinality(name).has_value() && relationDistinctValues != annotatedDistinctValues.end()) {
+        for (const auto field : boundFields) {
+            if (relationDistinctValues->second.find(field) != relationDistinctValues->second.end()) {
+                return true;
+            }
+        }
+    }
+
+    const auto relationFanouts = annotatedFanouts.find(annotationName);
+    if (relationFanouts != annotatedFanouts.end()) {
+        for (const auto& annotation : relationFanouts->second) {
+            const auto& annotatedFields = annotation.first;
+            if (std::includes(boundFields.begin(), boundFields.end(), annotatedFields.begin(),
+                        annotatedFields.end())) {
+                return true;
+            }
+        }
+    }
+    return false;
+}
+
 MagicSetSipsCostModel::Estimate MagicSetSipsCostModel::estimate(
         const Atom& atom, const BindingStore& bindings) const {
     const auto arity = atom.getArity();
@@ -1188,7 +1268,7 @@ QualifiedName AdornDatabaseTransformer::getAdornmentID(
     return adornmentID;
 }
 
-std::string AdornDatabaseTransformer::projectGuaranteedEqualities(
+std::string AdornDatabaseTransformer::projectBoundVariables(
         const Program& program, const QualifiedName& relName, const std::string& adornmentMarker) {
     auto projectedAdornment = adornmentMarker;
     if (projectedAdornment.empty()) return projectedAdornment;
@@ -1233,6 +1313,35 @@ std::string AdornDatabaseTransformer::projectGuaranteedEqualities(
                     [&](const Clause* clause) { return argumentsAreEqual(clause, i, j); });
             if (alwaysEqual) {
                 projectedAdornment[j] = 'f';
+            }
+        }
+    }
+
+    const MagicSetSipsCostModel costModel(program);
+    bool changed = true;
+    while (changed) {
+        changed = false;
+        const auto currentEstimate =
+                costModel.estimateAdornment(relName, projectedAdornment.length(), projectedAdornment);
+        if (!currentEstimate.has_value()) break;
+
+        for (std::size_t i = 0; i < projectedAdornment.length(); i++) {
+            if (projectedAdornment[i] != 'b') continue;
+
+            auto candidateAdornment = projectedAdornment;
+            candidateAdornment[i] = 'f';
+            const auto candidateEstimate =
+                    costModel.estimateAdornment(relName, candidateAdornment.length(), candidateAdornment);
+            const bool bindingSensitive =
+                    costModel.hasBindingSensitiveAdornmentEstimate(
+                            relName, projectedAdornment.length(), projectedAdornment) ||
+                    costModel.hasBindingSensitiveAdornmentEstimate(
+                            relName, candidateAdornment.length(), candidateAdornment);
+            if (bindingSensitive && candidateEstimate.has_value() &&
+                    *candidateEstimate <= *currentEstimate) {
+                projectedAdornment = std::move(candidateAdornment);
+                changed = true;
+                break;
             }
         }
     }
@@ -1327,7 +1436,7 @@ Own<Clause> AdornDatabaseTransformer::adornClause(
             }
         }
         const auto projectedAdornment =
-                projectGuaranteedEqualities(program, atom->getQualifiedName(), atomAdornment.str());
+                projectBoundVariables(program, atom->getQualifiedName(), atomAdornment.str());
         auto currAtomAdornmentID = getAdornmentID(atom->getQualifiedName(), projectedAdornment);
 
         // Add to the ToDo queue if needed

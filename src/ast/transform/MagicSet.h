@@ -149,6 +149,12 @@ private:
  *      (2) LabelDatabaseTransformer, to support negation
  *      (3) AdornDatabaseTransformer, to annotate information flow
  *      (4) MagicSetCoreTransformer, to perform the core magifying transformation
+ *
+ * If cardinality information is available, the transformer compares the
+ * estimated cost of the source program with the estimated cost of the
+ * magic-transformed program and keeps the source program when the magic plan
+ * appears more expensive. This cost fallback is deliberately outside the core
+ * transformation: it only decides whether to accept the transformed program.
  */
 class MagicSetTransformer : public PipelineTransformer {
 public:

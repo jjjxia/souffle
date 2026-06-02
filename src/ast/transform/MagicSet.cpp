@@ -45,6 +45,7 @@
 #include "souffle/utility/StringUtil.h"
 #include <algorithm>
 #include <cctype>
+#include <cmath>
 #include <limits>
 #include <stdexcept>
 #include <utility>
@@ -63,27 +64,60 @@ using PositiveLabellingTransformer =
 MagicSetSipsCostModel::MagicSetSipsCostModel(const Program& program) : program(program) {
     for (const auto& pragma : program.getPragmaDirectives()) {
         const auto& [key, value] = pragma->getkvp();
-        if (key != "magic-cardinality") continue;
+        if (key == "magic-cardinality") {
+            for (const auto& annotation : splitString(value, ',')) {
+                const auto separator = annotation.rfind('=');
+                if (separator == std::string::npos || separator == 0 ||
+                        separator == annotation.length() - 1) {
+                    throw std::invalid_argument("invalid magic-cardinality annotation: " + annotation);
+                }
 
-        for (const auto& annotation : splitString(value, ',')) {
-            const auto separator = annotation.rfind('=');
-            if (separator == std::string::npos || separator == 0 || separator == annotation.length() - 1) {
-                throw std::invalid_argument("invalid magic-cardinality annotation: " + annotation);
+                std::size_t parsedCharacters = 0;
+                const auto cardinalityText = annotation.substr(separator + 1);
+                if (!std::all_of(cardinalityText.begin(), cardinalityText.end(),
+                            [](unsigned char c) { return std::isdigit(c); })) {
+                    throw std::invalid_argument("invalid magic-cardinality annotation: " + annotation);
+                }
+                const auto cardinality = std::stoull(cardinalityText, &parsedCharacters);
+                if (parsedCharacters != annotation.length() - separator - 1 ||
+                        cardinality > std::numeric_limits<std::size_t>::max()) {
+                    throw std::invalid_argument("invalid magic-cardinality annotation: " + annotation);
+                }
+                annotatedCardinalityUpperBounds[annotation.substr(0, separator)] =
+                        static_cast<std::size_t>(cardinality);
             }
+        } else if (key == "magic-fanout") {
+            for (const auto& annotation : splitString(value, ',')) {
+                const auto assignment = annotation.rfind('=');
+                const auto fieldSeparator = annotation.rfind(':', assignment);
+                if (assignment == std::string::npos || fieldSeparator == std::string::npos ||
+                        fieldSeparator == 0 || fieldSeparator == assignment - 1 ||
+                        assignment == annotation.length() - 1) {
+                    throw std::invalid_argument("invalid magic-fanout annotation: " + annotation);
+                }
 
-            std::size_t parsedCharacters = 0;
-            const auto cardinalityText = annotation.substr(separator + 1);
-            if (!std::all_of(cardinalityText.begin(), cardinalityText.end(),
-                        [](unsigned char c) { return std::isdigit(c); })) {
-                throw std::invalid_argument("invalid magic-cardinality annotation: " + annotation);
+                std::set<std::size_t> fields;
+                for (const auto& field : splitString(
+                             annotation.substr(fieldSeparator + 1, assignment - fieldSeparator - 1), '+')) {
+                    if (field.empty() || !std::all_of(field.begin(), field.end(),
+                                                   [](unsigned char c) { return std::isdigit(c); })) {
+                        throw std::invalid_argument("invalid magic-fanout annotation: " + annotation);
+                    }
+                    const auto fieldIndex = std::stoull(field);
+                    if (fieldIndex > std::numeric_limits<std::size_t>::max()) {
+                        throw std::invalid_argument("invalid magic-fanout annotation: " + annotation);
+                    }
+                    fields.insert(static_cast<std::size_t>(fieldIndex));
+                }
+
+                std::size_t parsedCharacters = 0;
+                const auto fanoutText = annotation.substr(assignment + 1);
+                const auto fanout = std::stod(fanoutText, &parsedCharacters);
+                if (parsedCharacters != fanoutText.length() || !std::isfinite(fanout) || fanout < 0) {
+                    throw std::invalid_argument("invalid magic-fanout annotation: " + annotation);
+                }
+                annotatedFanoutUpperBounds[annotation.substr(0, fieldSeparator)][fields] = fanout;
             }
-            const auto cardinality = std::stoull(cardinalityText, &parsedCharacters);
-            if (parsedCharacters != annotation.length() - separator - 1 ||
-                    cardinality > std::numeric_limits<std::size_t>::max()) {
-                throw std::invalid_argument("invalid magic-cardinality annotation: " + annotation);
-            }
-            annotatedCardinalityUpperBounds[annotation.substr(0, separator)] =
-                    static_cast<std::size_t>(cardinality);
         }
     }
 }
@@ -136,19 +170,48 @@ std::optional<std::size_t> MagicSetSipsCostModel::getFactOnlyCardinalityUpperBou
     return clauses.size();
 }
 
+std::optional<double> MagicSetSipsCostModel::getAnnotatedFanoutUpperBound(
+        const Atom& atom, const BindingStore& bindings) const {
+    const auto relationAnnotations = annotatedFanoutUpperBounds.find(atom.getQualifiedName().toString());
+    if (relationAnnotations == annotatedFanoutUpperBounds.end()) return std::nullopt;
+
+    std::set<std::size_t> boundFields;
+    const auto arguments = atom.getArguments();
+    for (std::size_t i = 0; i < arguments.size(); i++) {
+        if (bindings.isBound(arguments[i])) boundFields.insert(i);
+    }
+
+    std::optional<double> result;
+    for (const auto& [annotatedFields, fanout] : relationAnnotations->second) {
+        if (std::includes(boundFields.begin(), boundFields.end(), annotatedFields.begin(),
+                    annotatedFields.end())) {
+            result = std::min(result.value_or(fanout), fanout);
+        }
+    }
+    return result;
+}
+
 MagicSetSipsCostModel::Estimate MagicSetSipsCostModel::estimate(
         const Atom& atom, const BindingStore& bindings) const {
     const auto arity = atom.getArity();
     const auto numBound = bindings.numBoundArguments(&atom);
-    auto cardinalityUpperBound = getAnnotatedCardinalityUpperBound(atom.getQualifiedName());
+    const auto annotatedCardinalityUpperBound = getAnnotatedCardinalityUpperBound(atom.getQualifiedName());
+    std::optional<double> cardinalityUpperBound = annotatedCardinalityUpperBound.has_value()
+                                                          ? *annotatedCardinalityUpperBound
+                                                          : std::optional<double>();
     const auto factOnlyCardinalityUpperBound = getFactOnlyCardinalityUpperBound(atom.getQualifiedName());
     if (factOnlyCardinalityUpperBound.has_value()) {
-        cardinalityUpperBound = std::min(cardinalityUpperBound.value_or(*factOnlyCardinalityUpperBound),
-                *factOnlyCardinalityUpperBound);
+        const auto factOnlyUpperBound = static_cast<double>(*factOnlyCardinalityUpperBound);
+        cardinalityUpperBound = std::min(cardinalityUpperBound.value_or(factOnlyUpperBound),
+                factOnlyUpperBound);
+    }
+    const auto fanoutUpperBound = getAnnotatedFanoutUpperBound(atom, bindings);
+    if (fanoutUpperBound.has_value()) {
+        cardinalityUpperBound =
+                std::min(cardinalityUpperBound.value_or(*fanoutUpperBound), *fanoutUpperBound);
     }
     if (arity == numBound) {
-        cardinalityUpperBound =
-                std::min(cardinalityUpperBound.value_or(1), static_cast<std::size_t>(1));
+        cardinalityUpperBound = std::min(cardinalityUpperBound.value_or(1), 1.0);
     }
     const auto boundRatio = arity == 0 ? 1.0 : static_cast<double>(numBound) / arity;
     return {cardinalityUpperBound, boundRatio};

@@ -50,12 +50,13 @@ namespace souffle::ast::transform {
  * Unknown estimates deliberately remain unknown. The planner can use exact
  * local facts and binding information without pretending that missing
  * column-level statistics are available. Schema upper bounds can be supplied
- * with `.pragma "magic-cardinality" "Relation=100,OtherRelation=10"`.
+ * with `.pragma "magic-cardinality" "Relation=100,OtherRelation=10"` and
+ * `.pragma "magic-fanout" "Relation:0=2,Relation:0+1=1"`.
  */
 class MagicSetSipsCostModel {
 public:
     struct Estimate {
-        std::optional<std::size_t> cardinalityUpperBound;
+        std::optional<double> cardinalityUpperBound;
         double boundRatio;
     };
 
@@ -72,8 +73,11 @@ private:
 
     std::optional<std::size_t> getFactOnlyCardinalityUpperBound(const QualifiedName& name) const;
 
+    std::optional<double> getAnnotatedFanoutUpperBound(const Atom& atom, const BindingStore& bindings) const;
+
     const Program& program;
     std::map<std::string, std::size_t> annotatedCardinalityUpperBounds;
+    std::map<std::string, std::map<std::set<std::size_t>, double>> annotatedFanoutUpperBounds;
 };
 
 /**

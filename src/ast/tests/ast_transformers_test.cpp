@@ -570,6 +570,32 @@ TEST(Transformers, MagicSetSipsPlanUsesAnnotatedCardinality) {
     EXPECT_EQ("Large(X)", toString(*steps[1].atom));
 }
 
+TEST(Transformers, MagicSetSipsPlanUsesAnnotatedFanout) {
+    Global glb;
+    ErrorReport errorReport;
+    DebugReport debugReport(glb);
+    Own<TranslationUnit> tu = ParserDriver::parseTranslationUnit(glb,
+            R"(
+                .pragma "magic-fanout" "Expensive:0=100,Cheap:0=2"
+
+                .decl Expensive(X:number, A:number)
+                .decl Cheap(X:number, B:number)
+                .decl R(X:number, A:number, B:number)
+
+                R(X, A, B) :- Expensive(X, A), Cheap(X, B).
+            )",
+            errorReport, debugReport);
+
+    const auto& program = tu->getProgram();
+    const auto* clause = program.getClauses(qn("R"))[0];
+    const auto plan = MagicSetSipsPlan::createCostAware(program, *clause, "bff");
+    const auto& steps = plan.getSteps();
+
+    ASSERT_TRUE(steps.size() == 2);
+    EXPECT_EQ("Cheap(X,B)", toString(*steps[0].atom));
+    EXPECT_EQ("Expensive(X,A)", toString(*steps[1].atom));
+}
+
 TEST(Transformers, MagicSetAvoidsCartesianDemandForPartiallyBoundAtom) {
     Global glb;
     glb.config().set("magic-transform", "*");

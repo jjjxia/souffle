@@ -45,9 +45,10 @@ namespace souffle::ast::transform {
  * A SIPS plan for one clause.
  *
  * Each step records a body atom together with the atoms that precede it in the
- * chosen sideways information-passing strategy. The initial implementation
- * deliberately preserves the historical left-to-right strategy. Keeping the
- * plan explicit separates SIPS planning from the later AST rewrite.
+ * chosen sideways information-passing strategy. The constructor preserves an
+ * existing clause order for the core AST rewrite. createBindingAware() chooses
+ * an order during adornment. Predecessors conservatively remain the complete
+ * planned prefix until formula-level cardinality estimates are available.
  */
 class MagicSetSipsPlan {
 public:
@@ -322,8 +323,16 @@ private:
         return headAdornment;
     }
 
+    /**
+     * Remove bound fields that are provably equal to an earlier bound field in every definition of the
+     * relation.
+     */
+    static std::string projectGuaranteedEqualities(
+            const Program& program, const QualifiedName& relName, const std::string& adornmentMarker);
+
     /** Returns the adorned version of a clause. */
-    Own<Clause> adornClause(const Clause* clause, const std::string& adornmentMarker);
+    Own<Clause> adornClause(
+            const Program& program, const Clause* clause, const std::string& adornmentMarker);
 };
 
 /**

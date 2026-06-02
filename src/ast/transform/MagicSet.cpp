@@ -681,7 +681,59 @@ QualifiedName AdornDatabaseTransformer::getAdornmentID(
     return adornmentID;
 }
 
-Own<Clause> AdornDatabaseTransformer::adornClause(const Clause* clause, const std::string& adornmentMarker) {
+std::string AdornDatabaseTransformer::projectGuaranteedEqualities(
+        const Program& program, const QualifiedName& relName, const std::string& adornmentMarker) {
+    auto projectedAdornment = adornmentMarker;
+    if (projectedAdornment.empty()) return projectedAdornment;
+
+    const auto clauses = program.getClauses(relName);
+    if (clauses.empty()) return projectedAdornment;
+
+    auto argumentsAreEqual = [](const Clause* clause, std::size_t lhsIndex, std::size_t rhsIndex) {
+        const auto& headArgs = clause->getHead()->getArguments();
+        const auto* lhs = as<ast::Variable>(headArgs.at(lhsIndex));
+        const auto* rhs = as<ast::Variable>(headArgs.at(rhsIndex));
+        if (lhs == nullptr || rhs == nullptr) return false;
+
+        std::set<std::string> equivalentVariables({lhs->getName()});
+        bool changed = true;
+        while (changed) {
+            changed = false;
+            for (const auto* lit : clause->getBodyLiterals()) {
+                const auto* constraint = as<BinaryConstraint>(lit);
+                if (constraint == nullptr || !isEqConstraint(constraint->getBaseOperator())) continue;
+
+                const auto* constraintLhs = as<ast::Variable>(constraint->getLHS());
+                const auto* constraintRhs = as<ast::Variable>(constraint->getRHS());
+                if (constraintLhs == nullptr || constraintRhs == nullptr) continue;
+
+                if (contains(equivalentVariables, constraintLhs->getName())) {
+                    changed |= equivalentVariables.insert(constraintRhs->getName()).second;
+                }
+                if (contains(equivalentVariables, constraintRhs->getName())) {
+                    changed |= equivalentVariables.insert(constraintLhs->getName()).second;
+                }
+            }
+        }
+        return contains(equivalentVariables, rhs->getName());
+    };
+
+    for (std::size_t i = 0; i < projectedAdornment.length(); i++) {
+        if (projectedAdornment[i] != 'b') continue;
+        for (std::size_t j = i + 1; j < projectedAdornment.length(); j++) {
+            if (projectedAdornment[j] != 'b') continue;
+            const bool alwaysEqual = std::all_of(clauses.begin(), clauses.end(),
+                    [&](const Clause* clause) { return argumentsAreEqual(clause, i, j); });
+            if (alwaysEqual) {
+                projectedAdornment[j] = 'f';
+            }
+        }
+    }
+    return projectedAdornment;
+}
+
+Own<Clause> AdornDatabaseTransformer::adornClause(
+        const Program& program, const Clause* clause, const std::string& adornmentMarker) {
     const auto& relName = clause->getHead()->getQualifiedName();
     const auto& headArgs = clause->getHead()->getArguments();
     BindingStore variableBindings(clause);
@@ -767,10 +819,12 @@ Own<Clause> AdornDatabaseTransformer::adornClause(const Clause* clause, const st
                 atomAdornment << (variableBindings.isBound(var->getName()) ? "b" : "f");
             }
         }
-        auto currAtomAdornmentID = getAdornmentID(atom->getQualifiedName(), atomAdornment.str());
+        const auto projectedAdornment =
+                projectGuaranteedEqualities(program, atom->getQualifiedName(), atomAdornment.str());
+        auto currAtomAdornmentID = getAdornmentID(atom->getQualifiedName(), projectedAdornment);
 
         // Add to the ToDo queue if needed
-        queueAdornment(atom->getQualifiedName(), atomAdornment.str());
+        queueAdornment(atom->getQualifiedName(), projectedAdornment);
 
         // Add the adorned version to the clause
         auto adornedBodyAtom = clone(atom);
@@ -824,7 +878,7 @@ bool AdornDatabaseTransformer::transform(TranslationUnit& translationUnit) {
         // Adorn every clause correspondingly
         for (auto&& clause : program.getClauses(relName)) {
             changed = true;
-            program.addClause(adornClause(&*clause, adornmentMarker));
+            program.addClause(adornClause(program, &*clause, adornmentMarker));
 
             if (adornmentMarker == "") {
                 program.removeClause(*clause);

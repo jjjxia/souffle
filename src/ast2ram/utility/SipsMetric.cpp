@@ -443,7 +443,7 @@ std::vector<double> MaxRatioSips::evaluateCosts(const std::vector<Atom*> atoms,
             cost.push_back(2);
         } else {
             // Between 0 and 1, decreasing as the ratio increases
-            cost.push_back(1.0 - numBound / arity);
+            cost.push_back(1.0 - static_cast<double>(numBound) / arity);
         }
     }
     assert(atoms.size() == cost.size() && "each atom should have exactly one cost");

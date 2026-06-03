@@ -685,6 +685,34 @@ TEST(Transformers, MagicSetSipsPlanPreservesLeftPrefix) {
     ASSERT_TRUE(steps[2].predecessors.size() == 2);
     EXPECT_EQ("A(X)", toString(*steps[2].predecessors[0]));
     EXPECT_EQ("B(Y,Z)", toString(*steps[2].predecessors[1]));
+    EXPECT_TRUE(contains(steps[2].passedVariables, std::string("Z")));
+}
+
+TEST(Transformers, MagicSetSipsPlanRecordsHeadPassedVariables) {
+    Global glb;
+    ErrorReport errorReport;
+    DebugReport debugReport(glb);
+    Own<TranslationUnit> tu = ParserDriver::parseTranslationUnit(glb,
+            R"(
+                .decl Small(Z:number)
+                .decl Big(X:number, Z:number)
+                .decl R(X:number, Z:number)
+
+                R(X, Z) :- Small(Z), Big(X, Z).
+            )",
+            errorReport, debugReport);
+
+    const auto* clause = tu->getProgram().getClauses(qn("R"))[0];
+    const auto plan = MagicSetSipsPlan::createFromClauseOrder(*clause, "bf");
+    const auto& steps = plan.getSteps();
+
+    ASSERT_TRUE(steps.size() == 2);
+    EXPECT_EQ("Small(Z)", toString(*steps[0].atom));
+    EXPECT_TRUE(steps[0].passedVariables.empty());
+
+    EXPECT_EQ("Big(X,Z)", toString(*steps[1].atom));
+    EXPECT_TRUE(contains(steps[1].passedVariables, std::string("X")));
+    EXPECT_TRUE(contains(steps[1].passedVariables, std::string("Z")));
 }
 
 TEST(Transformers, MagicSetSipsPlanPrefersBoundAtoms) {

@@ -1391,23 +1391,38 @@ private:
 };
 }  // namespace
 
-MagicSetSipsPlan::MagicSetSipsPlan(const Clause& clause) {
+MagicSetSipsPlan::MagicSetSipsPlan(const Clause& clause) : MagicSetSipsPlan(createFromClauseOrder(clause)) {}
+
+MagicSetSipsPlan MagicSetSipsPlan::createFromClauseOrder(
+        const Clause& clause, const std::string& headAdornment) {
+    MagicSetSipsPlan plan;
     std::vector<const Atom*> predecessors;
     std::set<std::string> boundVariables;
+    const auto& headArgs = clause.getHead()->getArguments();
+    assert((headAdornment == "" || headArgs.size() == headAdornment.length()) &&
+            "adornment marker should correspond to head atom variables");
+    for (std::size_t i = 0; i < headAdornment.length(); i++) {
+        if (headAdornment[i] != 'b') continue;
+        const auto* var = as<ast::Variable>(headArgs[i]);
+        assert(var != nullptr && "expected only variables in head");
+        boundVariables.insert(var->getName());
+    }
+
     for (const auto* lit : clause.getBodyLiterals()) {
-        orderedLiterals.push_back(lit);
+        plan.orderedLiterals.push_back(lit);
         if (const auto* atom = as<Atom>(lit)) {
             std::set<std::string> atomVariables;
             visit(*atom, [&](const ast::Variable& var) { atomVariables.insert(var.getName()); });
             std::vector<std::string> passedVariables;
             std::set_intersection(atomVariables.begin(), atomVariables.end(), boundVariables.begin(),
                     boundVariables.end(), std::back_inserter(passedVariables));
-            steps.push_back({atom, predecessors,
+            plan.steps.push_back({atom, predecessors,
                     std::set<std::string>(passedVariables.begin(), passedVariables.end())});
             predecessors.push_back(atom);
             boundVariables.insert(atomVariables.begin(), atomVariables.end());
         }
     }
+    return plan;
 }
 
 MagicSetSipsPlan MagicSetSipsPlan::createBindingAware(
@@ -2938,7 +2953,8 @@ bool MagicSetCoreTransformer::transform(TranslationUnit& translationUnit) {
             headMagicAtom = createMagicAtom(clause->getHead());
         }
 
-        const MagicSetSipsPlan sipsPlan(*clause);
+        const auto headAdornment = adorned ? getAdornment(clause->getHead()->getQualifiedName()) : "";
+        const auto sipsPlan = MagicSetSipsPlan::createFromClauseOrder(*clause, headAdornment);
         for (const auto& step : sipsPlan.getSteps()) {
             if (isAdorned(step.atom->getQualifiedName())) {
                 const auto constrainingAtoms = selectConstrainingAtoms(

@@ -180,6 +180,13 @@ public:
     explicit MagicSetSipsPlan(const Clause& clause);
 
     /**
+     * Preserve the current clause order while recording the variables passed
+     * by the head adornment and left-prefix predecessors to each body atom.
+     */
+    static MagicSetSipsPlan createFromClauseOrder(
+            const Clause& clause, const std::string& headAdornment = "");
+
+    /**
      * Construct a binding-aware plan for adornment.
      *
      * At each step, prefer atoms with the greatest ratio of currently bound

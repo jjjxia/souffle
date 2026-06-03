@@ -132,6 +132,34 @@ TEST(Transformers, MagicSetCostGraphCartesianProductKeepsIndependentFields) {
     EXPECT_EQ(200, *result.estimateSize());
 }
 
+TEST(Transformers, MagicSetCostGraphCardinalityCapsRelationAlgebra) {
+    MagicSetCostGraph lhs;
+    lhs.setColumnSize("X", 100);
+    lhs.setColumnSize("Y", 100);
+    lhs.setCardinalityCap(40);
+
+    MagicSetCostGraph rhs;
+    rhs.setColumnSize("Y", 20);
+    rhs.setColumnSize("Z", 20);
+    rhs.setCardinalityCap(10);
+
+    const auto intersection = MagicSetCostGraph::intersection(lhs, rhs);
+    EXPECT_EQ(10, *intersection.getCardinalityCap());
+    EXPECT_EQ(10, *intersection.estimateSize());
+
+    const auto unionGraph = MagicSetCostGraph::setUnion(lhs, rhs);
+    EXPECT_EQ(50, *unionGraph.getCardinalityCap());
+    EXPECT_EQ(50, *unionGraph.estimateSize());
+
+    const auto product = MagicSetCostGraph::cartesianProduct(lhs, rhs);
+    EXPECT_EQ(400, *product.getCardinalityCap());
+    EXPECT_EQ(400, *product.estimateSize());
+
+    const auto projection = product.project({"X", "Z"});
+    EXPECT_EQ(400, *projection.getCardinalityCap());
+    EXPECT_EQ(400, *projection.estimateSize());
+}
+
 TEST(Transformers, GroundTermPropagation) {
     Global glb;
     ErrorReport errorReport;

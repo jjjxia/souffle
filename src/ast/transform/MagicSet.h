@@ -58,6 +58,12 @@ public:
 
     std::optional<double> getColumnSize(const std::string& field) const;
 
+    void setCardinalityCap(double cardinality);
+
+    std::optional<double> getCardinalityCap() const {
+        return cardinalityCap;
+    }
+
     void addDependency(std::string from, std::string to, double fanout);
 
     std::optional<double> getDependency(const std::string& from, const std::string& to) const;
@@ -90,6 +96,7 @@ private:
     std::map<std::string, double> columnSizes;
     std::map<Edge, double> dependencies;
     std::set<Edge> equalities;
+    std::optional<double> cardinalityCap;
 };
 
 /**

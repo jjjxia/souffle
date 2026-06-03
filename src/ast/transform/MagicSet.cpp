@@ -77,6 +77,11 @@ std::optional<double> MagicSetCostGraph::getColumnSize(const std::string& field)
     return it->second;
 }
 
+void MagicSetCostGraph::setCardinalityCap(double cardinality) {
+    if (!std::isfinite(cardinality) || cardinality < 0) return;
+    cardinalityCap = std::min(cardinalityCap.value_or(cardinality), cardinality);
+}
+
 void MagicSetCostGraph::addRawDependency(Edge edge, double fanout) {
     if (!std::isfinite(fanout) || fanout < 0) return;
     const auto it = dependencies.find(edge);
@@ -159,6 +164,11 @@ std::optional<double> MagicSetCostGraph::estimateSize() const {
             best = std::min(best.value_or(estimate), estimate);
         }
     }
+    if (best.has_value() && cardinalityCap.has_value()) {
+        best = std::min(*best, *cardinalityCap);
+    } else if (cardinalityCap.has_value()) {
+        best = cardinalityCap;
+    }
     return best;
 }
 
@@ -187,6 +197,8 @@ MagicSetCostGraph MagicSetCostGraph::intersection(
         result.addRawDependency(dependency, fanout);
     result.equalities = lhs.equalities;
     result.equalities.insert(rhs.equalities.begin(), rhs.equalities.end());
+    if (lhs.cardinalityCap.has_value()) result.setCardinalityCap(*lhs.cardinalityCap);
+    if (rhs.cardinalityCap.has_value()) result.setCardinalityCap(*rhs.cardinalityCap);
     return result;
 }
 
@@ -222,17 +234,29 @@ MagicSetCostGraph MagicSetCostGraph::setUnion(const MagicSetCostGraph& lhs, cons
     for (const auto& equality : lhs.equalities) {
         if (rhs.equalities.count(equality) != 0) result.equalities.insert(equality);
     }
+    if (lhs.cardinalityCap.has_value() || rhs.cardinalityCap.has_value()) {
+        result.setCardinalityCap(lhs.cardinalityCap.value_or(0) + rhs.cardinalityCap.value_or(0));
+    }
     return result;
 }
 
 MagicSetCostGraph MagicSetCostGraph::cartesianProduct(
         const MagicSetCostGraph& lhs, const MagicSetCostGraph& rhs) {
-    MagicSetCostGraph result = lhs;
+    MagicSetCostGraph result;
+    for (const auto& [field, size] : lhs.columnSizes)
+        result.setColumnSize(field, size);
+    for (const auto& [dependency, fanout] : lhs.dependencies)
+        result.addRawDependency(dependency, fanout);
+    result.equalities.insert(lhs.equalities.begin(), lhs.equalities.end());
+
     for (const auto& [field, size] : rhs.columnSizes)
         result.setColumnSize(field, size);
     for (const auto& [dependency, fanout] : rhs.dependencies)
         result.addRawDependency(dependency, fanout);
     result.equalities.insert(rhs.equalities.begin(), rhs.equalities.end());
+    if (lhs.cardinalityCap.has_value() && rhs.cardinalityCap.has_value()) {
+        result.setCardinalityCap(*lhs.cardinalityCap * *rhs.cardinalityCap);
+    }
     return result;
 }
 
@@ -273,6 +297,7 @@ MagicSetCostGraph MagicSetCostGraph::project(const std::set<std::string>& fields
             result.equalities.insert(equality);
         }
     }
+    if (cardinalityCap.has_value()) result.setCardinalityCap(*cardinalityCap);
     return result;
 }
 

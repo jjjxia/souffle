@@ -41,12 +41,14 @@
 #include "ast/utility/Visitor.h"
 #include "souffle/BinaryConstraintOps.h"
 #include "souffle/utility/ContainerUtil.h"
+#include "souffle/utility/FileUtil.h"
 #include "souffle/utility/FunctionalUtil.h"
 #include "souffle/utility/MiscUtil.h"
 #include "souffle/utility/StringUtil.h"
 #include <algorithm>
 #include <cctype>
 #include <cmath>
+#include <fstream>
 #include <limits>
 #include <stdexcept>
 #include <utility>
@@ -418,6 +420,76 @@ MagicSetCostGraph MagicSetCostGraph::project(const std::set<std::string>& fields
     return result;
 }
 
+namespace {
+std::string getParameterOr(const Directive& directive, const std::string& key, std::string fallback) {
+    return directive.hasParameter(key) ? directive.getParameter(key) : std::move(fallback);
+}
+
+std::string getRelationIOName(const Directive& directive, const Relation& relation) {
+    return getParameterOr(directive, "name", relation.getQualifiedName().toString());
+}
+
+std::string getFactFileName(const Directive& directive, const Relation& relation) {
+    auto name = getParameterOr(directive, "filename", getRelationIOName(directive, relation) + ".facts");
+    if (!isAbsolute(name)) {
+        name = getParameterOr(directive, "fact-dir", ".") + pathSeparator + name;
+    }
+    return name;
+}
+
+std::vector<std::string> splitFactLine(const std::string& line, const std::string& delimiter) {
+    std::vector<std::string> result;
+    for (auto column : splitView(line, delimiter)) {
+        result.emplace_back(column);
+    }
+    return result;
+}
+
+std::optional<std::vector<std::vector<std::string>>> getInputFactRows(
+        const Program& program, const Relation& relation) {
+    const auto* relationInfo = program.getRelationInfo(relation.getQualifiedName());
+    if (relationInfo == nullptr || relationInfo->directives.empty()) return std::nullopt;
+
+    std::vector<std::vector<std::string>> rows;
+    bool foundFileInput = false;
+    for (const auto& directive : relationInfo->directives) {
+        if (directive->getType() != DirectiveType::input) continue;
+        const auto ioType = getParameterOr(*directive, "IO", "file");
+        if (ioType != "file") continue;
+
+        foundFileInput = true;
+        std::ifstream input(getFactFileName(*directive, relation), std::ios::in | std::ios::binary);
+        if (!input.is_open()) return std::nullopt;
+
+        const bool hasHeader = getParameterOr(*directive, "headers", "false") == "true";
+        const bool rfc4180 = getParameterOr(*directive, "rfc4180", "false") == "true";
+        const auto delimiter = getParameterOr(*directive, "delimiter", rfc4180 ? "," : "\t");
+
+        std::string line;
+        if (hasHeader) {
+            std::getline(input, line);
+        }
+        while (std::getline(input, line)) {
+            if (!line.empty() && line.back() == '\r') line.pop_back();
+            if (line.empty() && relation.getArity() != 0) continue;
+
+            auto row = splitFactLine(line, delimiter);
+            if (relation.getArity() != row.size()) return std::nullopt;
+            rows.push_back(std::move(row));
+        }
+    }
+
+    if (!foundFileInput) return std::nullopt;
+    return rows;
+}
+
+std::optional<std::size_t> getInputFactCardinality(const Program& program, const Relation& relation) {
+    const auto rows = getInputFactRows(program, relation);
+    if (!rows.has_value()) return std::nullopt;
+    return rows->size();
+}
+}  // namespace
+
 MagicSetSipsCostModel::MagicSetSipsCostModel(
         const Program& program, std::map<std::string, double> relationCardinalities)
         : program(program), externalCardinalities(std::move(relationCardinalities)) {
@@ -627,6 +699,14 @@ std::optional<double> MagicSetSipsCostModel::estimateCardinality(const Qualified
         if (externalCardinality != externalCardinalities.end()) {
             cardinality =
                     std::min(cardinality.value_or(externalCardinality->second), externalCardinality->second);
+        }
+        const auto* relation = program.getRelation(name);
+        if (relation != nullptr) {
+            const auto inputFactCardinality = getInputFactCardinality(program, *relation);
+            if (inputFactCardinality.has_value()) {
+                const auto inputFactEstimate = static_cast<double>(*inputFactCardinality);
+                cardinality = std::min(cardinality.value_or(inputFactEstimate), inputFactEstimate);
+            }
         }
     }
     const auto factOnlyCardinality = getFactOnlyCardinality(name);
@@ -1036,7 +1116,7 @@ private:
 
     std::optional<std::vector<std::vector<std::string>>> getConstantFactRows(const Relation& relation) const {
         const auto clauses = program.getClauses(relation.getQualifiedName());
-        if (clauses.empty()) return std::nullopt;
+        if (clauses.empty()) return getInputFactRows(program, relation);
 
         std::vector<std::vector<std::string>> rows;
         for (const auto* clause : clauses) {

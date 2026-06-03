@@ -160,6 +160,25 @@ TEST(Transformers, MagicSetCostGraphCardinalityCapsRelationAlgebra) {
     EXPECT_EQ(400, *projection.estimateSize());
 }
 
+TEST(Transformers, MagicSetCostGraphConjunctionUsesSharedVariables) {
+    MagicSetCostGraph lhs;
+    lhs.setColumnSize("X", 100);
+    lhs.setColumnSize("Y", 50);
+    lhs.setCardinalityCap(200);
+
+    MagicSetCostGraph rhs;
+    rhs.setColumnSize("Y", 10);
+    rhs.setColumnSize("Z", 80);
+    rhs.setCardinalityCap(100);
+
+    const auto body = MagicSetCostGraph::conjunction(lhs, rhs);
+
+    EXPECT_EQ(10, *body.getColumnSize("Y"));
+    EXPECT_EQ(20000, *body.getCardinalityCap());
+    EXPECT_EQ(20000, *body.estimateSize());
+    EXPECT_EQ(1000, *body.project({"X", "Y"}).estimateSize());
+}
+
 TEST(Transformers, GroundTermPropagation) {
     Global glb;
     ErrorReport errorReport;

@@ -260,6 +260,21 @@ MagicSetCostGraph MagicSetCostGraph::cartesianProduct(
     return result;
 }
 
+MagicSetCostGraph MagicSetCostGraph::conjunction(const MagicSetCostGraph& lhs, const MagicSetCostGraph& rhs) {
+    auto result = cartesianProduct(lhs, rhs);
+    auto fields = lhs.getFields();
+    const auto rhsFields = rhs.getFields();
+    fields.insert(rhsFields.begin(), rhsFields.end());
+    for (const auto& field : fields) {
+        const auto lhsSize = lhs.getColumnSize(field);
+        const auto rhsSize = rhs.getColumnSize(field);
+        if (lhsSize.has_value() && rhsSize.has_value()) {
+            result.setColumnSize(field, std::min(*lhsSize, *rhsSize));
+        }
+    }
+    return result;
+}
+
 MagicSetCostGraph MagicSetCostGraph::project(const std::set<std::string>& fields) const {
     MagicSetCostGraph result;
     for (const auto& field : fields) {
@@ -770,7 +785,64 @@ private:
                 work = addPlanCost(work, multiplyPlanCost(outputCardinality, *accessCardinality));
             }
         }
+        const auto graphOutputEstimate = estimateClauseOutputCardinality(clause, cardinalities);
+        if (graphOutputEstimate.has_value()) {
+            outputCardinality = std::min(outputCardinality, *graphOutputEstimate);
+        }
         return ClauseEstimate{outputCardinality, addPlanCost(work, outputCardinality)};
+    }
+
+    std::optional<MagicSetCostGraph> estimateAtomGraph(
+            const Atom& atom, const Cardinalities& cardinalities) const {
+        const auto relationCardinality = cardinalities.find(atom.getQualifiedName());
+        if (relationCardinality == cardinalities.end()) return std::nullopt;
+
+        MagicSetCostGraph result;
+        result.setCardinalityCap(relationCardinality->second);
+        for (const auto* arg : atom.getArguments()) {
+            if (const auto* variable = as<ast::Variable>(arg)) {
+                const auto field = variable->getName();
+                const auto previousSize = result.getColumnSize(field);
+                result.setColumnSize(field, previousSize.has_value()
+                                                    ? std::min(*previousSize, relationCardinality->second)
+                                                    : relationCardinality->second);
+            }
+        }
+        return result;
+    }
+
+    static void applyConstraintToGraph(MagicSetCostGraph& graph, const BinaryConstraint& constraint) {
+        if (!isEqConstraint(constraint.getBaseOperator())) return;
+
+        const auto* lhsVariable = as<ast::Variable>(constraint.getLHS());
+        const auto* rhsVariable = as<ast::Variable>(constraint.getRHS());
+        if (lhsVariable != nullptr && rhsVariable != nullptr) {
+            graph.selectFieldEquality(lhsVariable->getName(), rhsVariable->getName());
+        } else if (lhsVariable != nullptr && isA<Constant>(constraint.getRHS())) {
+            graph.selectConstantEquality(lhsVariable->getName());
+        } else if (rhsVariable != nullptr && isA<Constant>(constraint.getLHS())) {
+            graph.selectConstantEquality(rhsVariable->getName());
+        }
+    }
+
+    std::optional<double> estimateClauseOutputCardinality(
+            const Clause& clause, const Cardinalities& cardinalities) const {
+        std::optional<MagicSetCostGraph> bodyGraph;
+        for (const auto* literal : clause.getBodyLiterals()) {
+            if (const auto* atom = as<Atom>(literal)) {
+                const auto atomGraph = estimateAtomGraph(*atom, cardinalities);
+                if (!atomGraph.has_value()) return std::nullopt;
+                bodyGraph = bodyGraph.has_value() ? MagicSetCostGraph::conjunction(*bodyGraph, *atomGraph)
+                                                  : atomGraph;
+            } else if (const auto* constraint = as<BinaryConstraint>(literal)) {
+                if (bodyGraph.has_value()) applyConstraintToGraph(*bodyGraph, *constraint);
+            }
+        }
+        if (!bodyGraph.has_value()) return 1;
+
+        std::set<std::string> headVariables;
+        visit(*clause.getHead(), [&](const ast::Variable& var) { headVariables.insert(var.getName()); });
+        return bodyGraph->project(headVariables).estimateSize();
     }
 
     std::optional<Cardinalities> inferCardinalities() const {

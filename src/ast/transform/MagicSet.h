@@ -84,6 +84,8 @@ public:
 
     static MagicSetCostGraph cartesianProduct(const MagicSetCostGraph& lhs, const MagicSetCostGraph& rhs);
 
+    static MagicSetCostGraph conjunction(const MagicSetCostGraph& lhs, const MagicSetCostGraph& rhs);
+
     MagicSetCostGraph project(const std::set<std::string>& fields) const;
 
 private:

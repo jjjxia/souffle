@@ -854,6 +854,41 @@ TEST(Transformers, MagicSetSipsPlanUsesAnnotatedDistinctValues) {
     EXPECT_EQ("Expensive(X,A)", toString(*steps[1].atom));
 }
 
+TEST(Transformers, MagicSetSipsPlanUsesGraphFanoutFromRules) {
+    Global glb;
+    ErrorReport errorReport;
+    DebugReport debugReport(glb);
+    Own<TranslationUnit> tu = ParserDriver::parseTranslationUnit(glb,
+            R"(
+                .decl Edge(X:number, A:number)
+                .decl Label(X:number, B:number)
+                .decl Expensive(X:number, A:number)
+                .decl Cheap(X:number, B:number)
+                .decl R(X:number, A:number, B:number)
+
+                Edge(1, 10).
+                Edge(1, 11).
+                Edge(1, 12).
+                Edge(1, 13).
+                Label(1, 20).
+
+                Expensive(X, A) :- Edge(X, A).
+                Cheap(X, B) :- Label(X, B).
+                R(X, A, B) :- Expensive(X, A), Cheap(X, B).
+            )",
+            errorReport, debugReport);
+
+    const auto& program = tu->getProgram();
+    const auto* clause = program.getClauses(qn("R"))[0];
+    const auto plan = MagicSetSipsPlan::createCostAware(program, *clause, "bff");
+    const auto& steps = plan.getSteps();
+
+    ASSERT_TRUE(steps.size() == 2);
+    EXPECT_EQ("Cheap(X,B)", toString(*steps[0].atom));
+    EXPECT_EQ("Expensive(X,A)", toString(*steps[1].atom));
+    EXPECT_TRUE(contains(steps[0].passedVariables, std::string("X")));
+}
+
 TEST(Transformers, MagicSetSipsPlanUsesEqualityBindings) {
     Global glb;
     ErrorReport errorReport;

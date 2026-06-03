@@ -174,6 +174,7 @@ public:
     struct Step {
         const Atom* atom;
         std::vector<const Atom*> predecessors;
+        std::set<std::string> passedVariables;
     };
 
     explicit MagicSetSipsPlan(const Clause& clause);

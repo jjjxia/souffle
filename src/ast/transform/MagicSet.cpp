@@ -897,13 +897,23 @@ public:
 
     std::optional<double> estimateAccessInContext(const Atom& atom, const Clause& clause,
             const Atom* headMagicAtom, const std::vector<const Atom*>& context) const {
+        std::set<std::string> initiallyBoundVariables;
+        if (headMagicAtom != nullptr) {
+            visit(*headMagicAtom,
+                    [&](const ast::Variable& var) { initiallyBoundVariables.insert(var.getName()); });
+        }
+        return estimateAccessInContext(atom, clause, initiallyBoundVariables, context);
+    }
+
+    std::optional<double> estimateAccessInContext(const Atom& atom, const Clause& clause,
+            const std::set<std::string>& initiallyBoundVariables,
+            const std::vector<const Atom*>& context) const {
         const auto* costState = getCostState();
         if (costState == nullptr) return std::nullopt;
 
         BindingStore variableBindings(&clause);
-        if (headMagicAtom != nullptr) {
-            visit(*headMagicAtom,
-                    [&](const ast::Variable& var) { variableBindings.bindVariableWeakly(var.getName()); });
+        for (const auto& variable : initiallyBoundVariables) {
+            variableBindings.bindVariableWeakly(variable);
         }
         visit(context,
                 [&](const ast::Variable& var) { variableBindings.bindVariableStrongly(var.getName()); });
@@ -1303,11 +1313,19 @@ private:
 
 MagicSetSipsPlan::MagicSetSipsPlan(const Clause& clause) {
     std::vector<const Atom*> predecessors;
+    std::set<std::string> boundVariables;
     for (const auto* lit : clause.getBodyLiterals()) {
         orderedLiterals.push_back(lit);
         if (const auto* atom = as<Atom>(lit)) {
-            steps.push_back({atom, predecessors});
+            std::set<std::string> atomVariables;
+            visit(*atom, [&](const ast::Variable& var) { atomVariables.insert(var.getName()); });
+            std::vector<std::string> passedVariables;
+            std::set_intersection(atomVariables.begin(), atomVariables.end(), boundVariables.begin(),
+                    boundVariables.end(), std::back_inserter(passedVariables));
+            steps.push_back({atom, predecessors,
+                    std::set<std::string>(passedVariables.begin(), passedVariables.end())});
             predecessors.push_back(atom);
+            boundVariables.insert(atomVariables.begin(), atomVariables.end());
         }
     }
 }
@@ -1319,8 +1337,82 @@ MagicSetSipsPlan MagicSetSipsPlan::createBindingAware(
 
 MagicSetSipsPlan MagicSetSipsPlan::createCostAware(
         const Program& program, const Clause& clause, const std::string& headAdornment) {
-    const MagicSetSipsCostModel costModel(program);
-    return create(clause, headAdornment, &costModel);
+    MagicSetSipsPlan plan;
+    BindingStore variableBindings(&clause);
+
+    const auto& headArgs = clause.getHead()->getArguments();
+    assert((headAdornment == "" || headArgs.size() == headAdornment.length()) &&
+            "adornment marker should correspond to head atom variables");
+
+    std::set<std::string> initiallyBoundVariables;
+    for (std::size_t i = 0; i < headAdornment.length(); i++) {
+        if (headAdornment[i] != 'b') continue;
+        const auto* var = as<ast::Variable>(headArgs[i]);
+        assert(var != nullptr && "expected only variables in head");
+        variableBindings.bindVariableWeakly(var->getName());
+        initiallyBoundVariables.insert(var->getName());
+    }
+
+    const MagicSetSipsCostModel fallbackCostModel(program);
+    const auto relationNames = getRelationNames(program);
+    const MagicSetProgramCostModel graphCostModel(program, relationNames, {});
+
+    auto remainingAtoms = getBodyLiterals<Atom>(clause);
+    std::vector<const Atom*> orderedAtoms;
+    while (!remainingAtoms.empty()) {
+        auto getBoundRatio = [&](const Atom* atom) {
+            const auto arity = atom->getArguments().size();
+            if (arity == 0) return 1.0;
+            return static_cast<double>(variableBindings.numBoundArguments(atom)) / arity;
+        };
+        auto isBetter = [&](const Atom* lhs, const Atom* rhs) {
+            const auto lhsEstimate = graphCostModel.estimateAccessInContext(
+                    *lhs, clause, initiallyBoundVariables, orderedAtoms);
+            const auto rhsEstimate = graphCostModel.estimateAccessInContext(
+                    *rhs, clause, initiallyBoundVariables, orderedAtoms);
+            if (lhsEstimate.has_value() && rhsEstimate.has_value() && lhsEstimate != rhsEstimate) {
+                return *lhsEstimate < *rhsEstimate;
+            }
+            if (fallbackCostModel.estimate(*lhs, variableBindings).cardinality.has_value() ||
+                    fallbackCostModel.estimate(*rhs, variableBindings).cardinality.has_value()) {
+                return fallbackCostModel.isBetter(*lhs, *rhs, variableBindings);
+            }
+            return getBoundRatio(lhs) > getBoundRatio(rhs);
+        };
+
+        auto best = remainingAtoms.begin();
+        for (auto it = std::next(best); it != remainingAtoms.end(); ++it) {
+            if (isBetter(*it, *best)) best = it;
+        }
+        const auto* atom = *best;
+        orderedAtoms.push_back(atom);
+        visit(*atom, [&](const ast::Variable& var) { variableBindings.bindVariableStrongly(var.getName()); });
+        remainingAtoms.erase(best);
+    }
+
+    std::size_t atomIndex = 0;
+    for (const auto* lit : clause.getBodyLiterals()) {
+        if (isA<Atom>(lit)) {
+            plan.orderedLiterals.push_back(orderedAtoms.at(atomIndex++));
+        } else {
+            plan.orderedLiterals.push_back(lit);
+        }
+    }
+
+    std::vector<const Atom*> predecessors;
+    auto boundVariables = initiallyBoundVariables;
+    for (const auto* atom : orderedAtoms) {
+        std::set<std::string> atomVariables;
+        visit(*atom, [&](const ast::Variable& var) { atomVariables.insert(var.getName()); });
+        std::vector<std::string> passedVariables;
+        std::set_intersection(atomVariables.begin(), atomVariables.end(), boundVariables.begin(),
+                boundVariables.end(), std::back_inserter(passedVariables));
+        plan.steps.push_back(
+                {atom, predecessors, std::set<std::string>(passedVariables.begin(), passedVariables.end())});
+        predecessors.push_back(atom);
+        boundVariables.insert(atomVariables.begin(), atomVariables.end());
+    }
+    return plan;
 }
 
 MagicSetSipsPlan MagicSetSipsPlan::create(
@@ -1370,9 +1462,23 @@ MagicSetSipsPlan MagicSetSipsPlan::create(
     }
 
     std::vector<const Atom*> predecessors;
+    std::set<std::string> boundVariables;
+    for (std::size_t i = 0; i < headAdornment.length(); i++) {
+        if (headAdornment[i] != 'b') continue;
+        const auto* var = as<ast::Variable>(headArgs[i]);
+        assert(var != nullptr && "expected only variables in head");
+        boundVariables.insert(var->getName());
+    }
     for (const auto* atom : orderedAtoms) {
-        plan.steps.push_back({atom, predecessors});
+        std::set<std::string> atomVariables;
+        visit(*atom, [&](const ast::Variable& var) { atomVariables.insert(var.getName()); });
+        std::vector<std::string> passedVariables;
+        std::set_intersection(atomVariables.begin(), atomVariables.end(), boundVariables.begin(),
+                boundVariables.end(), std::back_inserter(passedVariables));
+        plan.steps.push_back(
+                {atom, predecessors, std::set<std::string>(passedVariables.begin(), passedVariables.end())});
         predecessors.push_back(atom);
+        boundVariables.insert(atomVariables.begin(), atomVariables.end());
     }
     return plan;
 }

@@ -172,6 +172,25 @@ std::optional<double> MagicSetCostGraph::estimateSize() const {
     return best;
 }
 
+bool MagicSetCostGraph::approximatelyEquals(const MagicSetCostGraph& other) const {
+    auto equal = [](double lhs, double rhs) { return std::abs(lhs - rhs) < 1.0e-9; };
+    if (columnSizes.size() != other.columnSizes.size() || dependencies.size() != other.dependencies.size() ||
+            equalities != other.equalities ||
+            cardinalityCap.has_value() != other.cardinalityCap.has_value()) {
+        return false;
+    }
+    if (cardinalityCap.has_value() && !equal(*cardinalityCap, *other.cardinalityCap)) return false;
+    for (const auto& [field, size] : columnSizes) {
+        const auto otherSize = other.columnSizes.find(field);
+        if (otherSize == other.columnSizes.end() || !equal(size, otherSize->second)) return false;
+    }
+    for (const auto& [dependency, fanout] : dependencies) {
+        const auto otherFanout = other.dependencies.find(dependency);
+        if (otherFanout == other.dependencies.end() || !equal(fanout, otherFanout->second)) return false;
+    }
+    return true;
+}
+
 MagicSetCostGraph MagicSetCostGraph::intersection(
         const MagicSetCostGraph& lhs, const MagicSetCostGraph& rhs) {
     MagicSetCostGraph result;
@@ -811,6 +830,10 @@ public:
         if (!cardinalities.has_value()) {
             return std::nullopt;
         }
+        auto relationGraphs = inferRelationGraphs(*cardinalities);
+        if (!relationGraphs.has_value()) {
+            return std::nullopt;
+        }
 
         double materializedCardinality = 0;
         for (const auto* relation : program.getRelations()) {
@@ -821,7 +844,7 @@ public:
 
         double total = 0;
         for (const auto* clause : program.getClauses()) {
-            const auto clauseEstimate = estimateClause(*clause, *cardinalities);
+            const auto clauseEstimate = estimateClause(*clause, *cardinalities, &*relationGraphs);
             if (!clauseEstimate.has_value()) return std::nullopt;
             total = addPlanCost(total, clauseEstimate->work);
         }
@@ -835,6 +858,7 @@ private:
     };
 
     using Cardinalities = OrderedQualifiedNameMap<double>;
+    using RelationGraphs = OrderedQualifiedNameMap<MagicSetCostGraph>;
 
     std::optional<double> estimateAccess(
             const Atom& atom, const BindingStore& bindings, const Cardinalities& cardinalities) const {
@@ -847,8 +871,8 @@ private:
         return accessCardinality;
     }
 
-    std::optional<ClauseEstimate> estimateClause(
-            const Clause& clause, const Cardinalities& cardinalities) const {
+    std::optional<ClauseEstimate> estimateClause(const Clause& clause, const Cardinalities& cardinalities,
+            const RelationGraphs* relationGraphs = nullptr) const {
         if (visitExists(clause, [](const Aggregator&) { return true; })) return std::nullopt;
 
         BindingStore bindings(&clause);
@@ -868,15 +892,32 @@ private:
                 work = addPlanCost(work, multiplyPlanCost(outputCardinality, *accessCardinality));
             }
         }
-        const auto graphOutputEstimate = estimateClauseOutputCardinality(clause, cardinalities);
+        const auto graphOutputEstimate =
+                estimateClauseOutputCardinality(clause, cardinalities, relationGraphs);
         if (graphOutputEstimate.has_value()) {
             outputCardinality = std::min(outputCardinality, *graphOutputEstimate);
         }
         return ClauseEstimate{outputCardinality, addPlanCost(work, outputCardinality)};
     }
 
-    std::optional<MagicSetCostGraph> estimateAtomGraph(
-            const Atom& atom, const Cardinalities& cardinalities) const {
+    std::optional<MagicSetCostGraph> estimateAtomGraph(const Atom& atom, const Cardinalities& cardinalities,
+            const RelationGraphs* relationGraphs = nullptr) const {
+        if (relationGraphs != nullptr) {
+            const auto relationGraph = relationGraphs->find(atom.getQualifiedName());
+            if (relationGraph != relationGraphs->end()) {
+                std::map<std::string, std::string> fieldMap;
+                std::set<std::string> atomVariables;
+                const auto& arguments = atom.getArguments();
+                for (std::size_t i = 0; i < arguments.size(); i++) {
+                    const auto* variable = as<ast::Variable>(arguments[i]);
+                    if (variable == nullptr) continue;
+                    fieldMap[std::to_string(i)] = variable->getName();
+                    atomVariables.insert(variable->getName());
+                }
+                return relationGraph->second.renameFields(fieldMap).project(atomVariables);
+            }
+        }
+
         const auto relationCardinality = cardinalities.find(atom.getQualifiedName());
         if (relationCardinality == cardinalities.end()) return std::nullopt;
 
@@ -908,12 +949,21 @@ private:
         }
     }
 
-    std::optional<double> estimateClauseOutputCardinality(
-            const Clause& clause, const Cardinalities& cardinalities) const {
+    static MagicSetCostGraph createRelationGraph(const Relation& relation, double cardinality) {
+        MagicSetCostGraph result;
+        result.setCardinalityCap(cardinality);
+        for (std::size_t i = 0; i < relation.getArity(); i++) {
+            result.setColumnSize(std::to_string(i), cardinality);
+        }
+        return result;
+    }
+
+    std::optional<MagicSetCostGraph> estimateClauseOutputGraph(const Clause& clause,
+            const Cardinalities& cardinalities, const RelationGraphs* relationGraphs = nullptr) const {
         std::optional<MagicSetCostGraph> bodyGraph;
         for (const auto* literal : clause.getBodyLiterals()) {
             if (const auto* atom = as<Atom>(literal)) {
-                const auto atomGraph = estimateAtomGraph(*atom, cardinalities);
+                const auto atomGraph = estimateAtomGraph(*atom, cardinalities, relationGraphs);
                 if (!atomGraph.has_value()) return std::nullopt;
                 bodyGraph = bodyGraph.has_value() ? MagicSetCostGraph::conjunction(*bodyGraph, *atomGraph)
                                                   : atomGraph;
@@ -921,11 +971,120 @@ private:
                 if (bodyGraph.has_value()) applyConstraintToGraph(*bodyGraph, *constraint);
             }
         }
-        if (!bodyGraph.has_value()) return 1;
+        if (!bodyGraph.has_value()) {
+            MagicSetCostGraph factGraph;
+            factGraph.setCardinalityCap(1);
+            for (std::size_t i = 0; i < clause.getHead()->getArity(); i++) {
+                factGraph.setColumnSize(std::to_string(i), 1);
+            }
+            return factGraph;
+        }
 
         std::set<std::string> headVariables;
         visit(*clause.getHead(), [&](const ast::Variable& var) { headVariables.insert(var.getName()); });
-        return bodyGraph->project(headVariables).estimateSize();
+        const auto projectedBody = bodyGraph->project(headVariables);
+
+        MagicSetCostGraph outputGraph;
+        const auto& headArguments = clause.getHead()->getArguments();
+        for (std::size_t i = 0; i < headArguments.size(); i++) {
+            const auto field = std::to_string(i);
+            if (const auto* variable = as<ast::Variable>(headArguments[i])) {
+                const auto size = projectedBody.getColumnSize(variable->getName());
+                if (size.has_value()) outputGraph.setColumnSize(field, *size);
+            } else if (isA<Constant>(headArguments[i])) {
+                outputGraph.setColumnSize(field, 1);
+            }
+        }
+
+        for (std::size_t i = 0; i < headArguments.size(); i++) {
+            const auto* lhs = as<ast::Variable>(headArguments[i]);
+            if (lhs == nullptr) continue;
+            for (std::size_t j = 0; j < headArguments.size(); j++) {
+                const auto* rhs = as<ast::Variable>(headArguments[j]);
+                if (rhs == nullptr || i == j) continue;
+                if (lhs->getName() == rhs->getName()) {
+                    outputGraph.selectFieldEquality(std::to_string(i), std::to_string(j));
+                    continue;
+                }
+                const auto dependency = projectedBody.getDependency(lhs->getName(), rhs->getName());
+                if (dependency.has_value()) {
+                    outputGraph.addDependency(std::to_string(i), std::to_string(j), *dependency);
+                }
+            }
+        }
+        const auto cap = projectedBody.estimateSize();
+        if (cap.has_value()) outputGraph.setCardinalityCap(*cap);
+        return outputGraph;
+    }
+
+    std::optional<double> estimateClauseOutputCardinality(const Clause& clause,
+            const Cardinalities& cardinalities, const RelationGraphs* relationGraphs = nullptr) const {
+        const auto outputGraph = estimateClauseOutputGraph(clause, cardinalities, relationGraphs);
+        if (!outputGraph.has_value()) return std::nullopt;
+        return outputGraph->estimateSize();
+    }
+
+    std::optional<RelationGraphs> inferRelationGraphs(const Cardinalities& cardinalities) const {
+        RelationGraphs relationGraphs;
+        OrderedQualifiedNameSet fixedRelations;
+
+        for (const auto* relation : program.getRelations()) {
+            const auto& name = relation->getQualifiedName();
+            const auto cardinality = cardinalities.find(name);
+            if (cardinality == cardinalities.end()) continue;
+            if (contains(sourceRelations, name) || program.getClauses(name).empty()) {
+                relationGraphs[name] = createRelationGraph(*relation, cardinality->second);
+                fixedRelations.insert(name);
+            }
+        }
+
+        const auto maxIterations = std::max<std::size_t>(1, program.getRelations().size() * 2);
+        for (std::size_t iteration = 0; iteration < maxIterations; iteration++) {
+            bool changed = false;
+            for (const auto* relation : program.getRelations()) {
+                const auto& name = relation->getQualifiedName();
+                if (contains(fixedRelations, name)) continue;
+
+                const auto clauses = program.getClauses(name);
+                if (clauses.empty()) continue;
+
+                std::optional<MagicSetCostGraph> derivedGraph;
+                bool complete = true;
+                for (const auto* clause : clauses) {
+                    const auto clauseGraph =
+                            estimateClauseOutputGraph(*clause, cardinalities, &relationGraphs);
+                    if (!clauseGraph.has_value()) {
+                        complete = false;
+                        break;
+                    }
+                    derivedGraph = derivedGraph.has_value()
+                                           ? MagicSetCostGraph::setUnion(*derivedGraph, *clauseGraph)
+                                           : clauseGraph;
+                }
+                if (!complete || !derivedGraph.has_value()) continue;
+
+                if (relation->getArity() == 0) {
+                    derivedGraph->setCardinalityCap(1);
+                }
+                const auto cardinality = cardinalities.find(name);
+                if (cardinality != cardinalities.end()) {
+                    derivedGraph->setCardinalityCap(cardinality->second);
+                }
+
+                const auto previous = relationGraphs.find(name);
+                if (previous != relationGraphs.end()) {
+                    *derivedGraph = MagicSetCostGraph::widen(
+                            previous->second, *derivedGraph, MAX_ESTIMATED_PLAN_COST);
+                }
+                if (previous == relationGraphs.end() ||
+                        !previous->second.approximatelyEquals(*derivedGraph)) {
+                    relationGraphs[name] = *derivedGraph;
+                    changed = true;
+                }
+            }
+            if (!changed) return relationGraphs;
+        }
+        return relationGraphs;
     }
 
     std::optional<Cardinalities> inferCardinalities() const {

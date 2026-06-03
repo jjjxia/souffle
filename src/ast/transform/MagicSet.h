@@ -78,6 +78,8 @@ public:
 
     std::optional<double> estimateSize() const;
 
+    bool approximatelyEquals(const MagicSetCostGraph& other) const;
+
     static MagicSetCostGraph intersection(const MagicSetCostGraph& lhs, const MagicSetCostGraph& rhs);
 
     static MagicSetCostGraph setUnion(const MagicSetCostGraph& lhs, const MagicSetCostGraph& rhs);

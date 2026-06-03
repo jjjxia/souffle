@@ -223,6 +223,23 @@ TEST(Transformers, MagicSetCostGraphRenameFieldsInstantiatesRelationSummaries) {
     EXPECT_FALSE(merged.getDependency("X", "X").has_value());
 }
 
+TEST(Transformers, MagicSetCostGraphApproximateEqualityComparesSummaries) {
+    MagicSetCostGraph lhs;
+    lhs.setColumnSize("X", 100);
+    lhs.addDependency("X", "Y", 2);
+    lhs.setCardinalityCap(200);
+
+    MagicSetCostGraph rhs;
+    rhs.setColumnSize("X", 100);
+    rhs.addDependency("X", "Y", 2);
+    rhs.setCardinalityCap(200);
+
+    EXPECT_TRUE(lhs.approximatelyEquals(rhs));
+
+    rhs.setColumnSize("X", 101);
+    EXPECT_FALSE(lhs.approximatelyEquals(rhs));
+}
+
 TEST(Transformers, GroundTermPropagation) {
     Global glb;
     ErrorReport errorReport;

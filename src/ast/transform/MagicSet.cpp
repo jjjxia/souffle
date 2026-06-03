@@ -839,7 +839,15 @@ public:
         for (const auto* relation : program.getRelations()) {
             const auto cardinality = cardinalities->find(relation->getQualifiedName());
             if (cardinality == cardinalities->end()) return std::nullopt;
-            materializedCardinality = addPlanCost(materializedCardinality, cardinality->second);
+            double relationCardinality = cardinality->second;
+            const auto relationGraph = relationGraphs->find(relation->getQualifiedName());
+            if (relationGraph != relationGraphs->end()) {
+                const auto graphEstimate = relationGraph->second.estimateSize();
+                if (graphEstimate.has_value()) {
+                    relationCardinality = std::min(relationCardinality, *graphEstimate);
+                }
+            }
+            materializedCardinality = addPlanCost(materializedCardinality, relationCardinality);
         }
 
         double total = 0;
@@ -860,13 +868,24 @@ private:
     using Cardinalities = OrderedQualifiedNameMap<double>;
     using RelationGraphs = OrderedQualifiedNameMap<MagicSetCostGraph>;
 
-    std::optional<double> estimateAccess(
-            const Atom& atom, const BindingStore& bindings, const Cardinalities& cardinalities) const {
+    std::optional<double> estimateAccess(const Atom& atom, const BindingStore& bindings,
+            const Cardinalities& cardinalities, const RelationGraphs* relationGraphs = nullptr) const {
         auto accessCardinality = atomCostModel.estimate(atom, bindings).cardinality;
         const auto relationCardinality = cardinalities.find(atom.getQualifiedName());
         if (relationCardinality != cardinalities.end()) {
             accessCardinality = std::min(
                     accessCardinality.value_or(relationCardinality->second), relationCardinality->second);
+        }
+        const auto atomGraph = estimateAtomGraph(atom, cardinalities, relationGraphs);
+        if (atomGraph.has_value()) {
+            auto boundGraph = *atomGraph;
+            visit(atom, [&](const ast::Variable& var) {
+                if (bindings.isBound(var.getName())) boundGraph.selectConstantEquality(var.getName());
+            });
+            const auto graphEstimate = boundGraph.estimateSize();
+            if (graphEstimate.has_value()) {
+                accessCardinality = std::min(accessCardinality.value_or(*graphEstimate), *graphEstimate);
+            }
         }
         return accessCardinality;
     }
@@ -880,14 +899,15 @@ private:
         double work = 0;
         for (const auto* literal : clause.getBodyLiterals()) {
             if (const auto* atom = as<Atom>(literal)) {
-                const auto accessCardinality = estimateAccess(*atom, bindings, cardinalities);
+                const auto accessCardinality = estimateAccess(*atom, bindings, cardinalities, relationGraphs);
                 if (!accessCardinality.has_value()) return std::nullopt;
 
                 outputCardinality = multiplyPlanCost(outputCardinality, *accessCardinality);
                 work = addPlanCost(work, outputCardinality);
                 visit(*atom, [&](const ast::Variable& var) { bindings.bindVariableStrongly(var.getName()); });
             } else if (const auto* negation = as<Negation>(literal)) {
-                const auto accessCardinality = estimateAccess(*negation->getAtom(), bindings, cardinalities);
+                const auto accessCardinality =
+                        estimateAccess(*negation->getAtom(), bindings, cardinalities, relationGraphs);
                 if (!accessCardinality.has_value()) return std::nullopt;
                 work = addPlanCost(work, multiplyPlanCost(outputCardinality, *accessCardinality));
             }
@@ -949,11 +969,88 @@ private:
         }
     }
 
-    static MagicSetCostGraph createRelationGraph(const Relation& relation, double cardinality) {
+    std::optional<std::vector<std::vector<std::string>>> getConstantFactRows(const Relation& relation) const {
+        const auto clauses = program.getClauses(relation.getQualifiedName());
+        if (clauses.empty()) return std::nullopt;
+
+        std::vector<std::vector<std::string>> rows;
+        for (const auto* clause : clauses) {
+            std::map<std::string, std::string> assignments;
+            for (const auto* literal : clause->getBodyLiterals()) {
+                const auto* constraint = as<BinaryConstraint>(literal);
+                if (constraint == nullptr || !isEqConstraint(constraint->getBaseOperator())) {
+                    return std::nullopt;
+                }
+
+                const auto* lhsVariable = as<ast::Variable>(constraint->getLHS());
+                const auto* rhsVariable = as<ast::Variable>(constraint->getRHS());
+                const auto* lhsConstant = as<Constant>(constraint->getLHS());
+                const auto* rhsConstant = as<Constant>(constraint->getRHS());
+                if (lhsVariable != nullptr && rhsConstant != nullptr) {
+                    assignments[lhsVariable->getName()] = toString(*rhsConstant);
+                } else if (rhsVariable != nullptr && lhsConstant != nullptr) {
+                    assignments[rhsVariable->getName()] = toString(*lhsConstant);
+                } else {
+                    return std::nullopt;
+                }
+            }
+
+            std::vector<std::string> row;
+            for (const auto* arg : clause->getHead()->getArguments()) {
+                if (const auto* constant = as<Constant>(arg)) {
+                    row.push_back(toString(*constant));
+                } else if (const auto* variable = as<ast::Variable>(arg)) {
+                    const auto assignment = assignments.find(variable->getName());
+                    if (assignment == assignments.end()) return std::nullopt;
+                    row.push_back(assignment->second);
+                } else {
+                    return std::nullopt;
+                }
+            }
+            rows.push_back(std::move(row));
+        }
+        return rows;
+    }
+
+    MagicSetCostGraph createRelationGraph(const Relation& relation, double cardinality) const {
         MagicSetCostGraph result;
         result.setCardinalityCap(cardinality);
+        const auto factRows = getConstantFactRows(relation);
+        if (!factRows.has_value()) {
+            for (std::size_t i = 0; i < relation.getArity(); i++) {
+                result.setColumnSize(std::to_string(i), cardinality);
+            }
+            return result;
+        }
+
+        result.setCardinalityCap(static_cast<double>(factRows->size()));
         for (std::size_t i = 0; i < relation.getArity(); i++) {
-            result.setColumnSize(std::to_string(i), cardinality);
+            std::set<std::string> distinctValues;
+            for (const auto& row : *factRows) {
+                if (i < row.size()) distinctValues.insert(row[i]);
+            }
+            result.setColumnSize(std::to_string(i), static_cast<double>(distinctValues.size()));
+        }
+
+        for (std::size_t i = 0; i < relation.getArity(); i++) {
+            for (std::size_t j = 0; j < relation.getArity(); j++) {
+                if (i == j) continue;
+
+                std::map<std::string, std::set<std::string>> image;
+                bool equalColumns = !factRows->empty();
+                for (const auto& row : *factRows) {
+                    if (i >= row.size() || j >= row.size()) continue;
+                    image[row[i]].insert(row[j]);
+                    equalColumns &= row[i] == row[j];
+                }
+                if (image.empty()) continue;
+                double totalFanout = 0;
+                for (const auto& [_, values] : image) {
+                    totalFanout += values.size();
+                }
+                result.addDependency(std::to_string(i), std::to_string(j), totalFanout / image.size());
+                if (equalColumns) result.selectFieldEquality(std::to_string(i), std::to_string(j));
+            }
         }
         return result;
     }
@@ -1032,7 +1129,7 @@ private:
             const auto& name = relation->getQualifiedName();
             const auto cardinality = cardinalities.find(name);
             if (cardinality == cardinalities.end()) continue;
-            if (contains(sourceRelations, name) || program.getClauses(name).empty()) {
+            if (program.getClauses(name).empty() || getConstantFactRows(*relation).has_value()) {
                 relationGraphs[name] = createRelationGraph(*relation, cardinality->second);
                 fixedRelations.insert(name);
             }

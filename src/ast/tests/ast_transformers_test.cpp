@@ -894,7 +894,7 @@ TEST(Transformers, MagicSetIncludesEqualityBindingsInDemandRule) {
                 .decl Query(Z:number)
 
                 Small(2).
-                BigSource(1, 2).
+                .input BigSource
                 Big(X, Z) :- BigSource(X, Z).
                 R(X, Z) :- Small(Z), X = 1, Big(X, Z).
                 Query(Z) :- R(X, Z).
@@ -926,7 +926,7 @@ TEST(Transformers, MagicSetIncludesReversedEqualityBindingsInDemandRule) {
                 .decl Query(Z:number)
 
                 Small(2).
-                BigSource(1, 2).
+                .input BigSource
                 Big(X, Z) :- BigSource(X, Z).
                 R(X, Z) :- Small(Z), 1 = X, Big(X, Z).
                 Query(Z) :- R(X, Z).
@@ -959,7 +959,7 @@ TEST(Transformers, MagicSetUsesRightSideEqualityBindingsInDemandRule) {
                 .decl Query(Z:number)
 
                 Demand(1).
-                BigSource(1, 2).
+                .input BigSource
                 Big(X, Z) :- BigSource(X, Z).
                 R(X, Z) :- Big(X, Z), Z = 2.
                 Query(Z) :- Demand(X), R(X, Z).
@@ -993,7 +993,7 @@ TEST(Transformers, MagicSetAvoidsCartesianDemandForPartiallyBoundAtom) {
 
                 Demand(1).
                 Small(2).
-                Edge(1, 2).
+                .input Edge
                 Big(X, Z) :- Edge(X, Z).
                 R(X, Z) :- Small(Z), Big(X, Z).
                 Query(Z) :- Demand(X), R(X, Z).
@@ -1025,7 +1025,7 @@ TEST(Transformers, MagicSetAvoidsCartesianDemandForInitiallyFreeRule) {
 
                 Candidate(1).
                 Candidate(2).
-                Source(1, 2, 3).
+                .input Source
                 Mul(A, B, X) :- Source(A, B, X).
                 Prod(X) :- Candidate(A), Candidate(B), Mul(A, B, X).
                 Query(X) :- Prod(X).
@@ -1062,7 +1062,7 @@ TEST(Transformers, MagicSetOmitsProvablyRedundantFactPredecessors) {
 
                 Noise(0).
                 Source(1).
-                TargetSource(1).
+                .input TargetSource
                 Target(X) :- TargetSource(X).
                 R(X) :- Noise(N), Source(X), Target(X).
                 Query(X) :- R(X).
@@ -1099,7 +1099,7 @@ TEST(Transformers, MagicSetOmitsPredecessorsThatDoNotImproveTargetEstimate) {
 
                 Source(1).
                 NoiseSource(0).
-                TargetSource(1, 2).
+                .input TargetSource
                 Noise(N) :- NoiseSource(N).
                 Target(X, Z) :- TargetSource(X, Z).
                 R(X, Z) :- Source(X), Noise(N), Target(X, Z).
@@ -1450,7 +1450,7 @@ TEST(Transformers, MagicSetRetainsPredecessorsConnectedByEquality) {
                 .decl Query(Y:number)
 
                 Source(1).
-                TargetSource(1).
+                .input TargetSource
                 Target(Y) :- TargetSource(Y).
                 R(Y) :- Source(X), Target(Y), X = Y.
                 Query(Y) :- R(Y).
@@ -1482,8 +1482,8 @@ TEST(Transformers, MagicSetOmitsUnconstrainingRightSideEquality) {
                 .decl R(Y:number)
                 .decl Query()
 
-                TargetSource(1).
                 Other(1).
+                .input TargetSource
                 Target(Y) :- TargetSource(Y).
                 R(Y) :- Target(Y), Y = Z, Other(Z).
                 Query() :- R(1).
@@ -1515,7 +1515,7 @@ TEST(Transformers, MagicSetProjectsGuaranteedEqualDemandFields) {
 
                 P(1, 1).
                 P(1, 2).
-                QSource(1, 1).
+                .input QSource
                 Q(X, Y) :- QSource(X, Y), X = Y.
                 Query(X, Y) :- P(X, Y), Q(X, Y).
                 .output Query
@@ -1549,7 +1549,7 @@ TEST(Transformers, MagicSetProjectsDemandFieldsByFanoutEstimate) {
                 .decl Query(X:number, Y:number)
 
                 P(1, 1).
-                QSource(1, 1).
+                .input QSource
                 Q(X, Y) :- QSource(X, Y).
                 Query(X, Y) :- P(X, Y), Q(X, Y).
                 .output Query
@@ -1584,7 +1584,7 @@ TEST(Transformers, MagicSetProjectsDemandFieldsByDistinctValueEstimate) {
                 .decl Query(X:number, Y:number)
 
                 P(1, 1).
-                QSource(1, 1).
+                .input QSource
                 Q(X, Y) :- QSource(X, Y).
                 Query(X, Y) :- P(X, Y), Q(X, Y).
                 .output Query
@@ -1618,7 +1618,7 @@ TEST(Transformers, MagicSetRetainsDemandFieldsWithCardinalityOnlyEstimate) {
                 .decl Query(X:number, Y:number)
 
                 P(1, 1).
-                QSource(1, 1).
+                .input QSource
                 Q(X, Y) :- QSource(X, Y).
                 Query(X, Y) :- P(X, Y), Q(X, Y).
                 .output Query
@@ -1686,8 +1686,8 @@ TEST(Transformers, MagicSetRetainsDemandFieldsWithoutGuaranteedEquality) {
                 .decl Query(X:number, Y:number)
 
                 P(1, 1).
-                QSourceOne(1, 1).
-                QSourceTwo(1, 1).
+                .input QSourceOne
+                .input QSourceTwo
                 Q(X, Y) :- QSourceOne(X, Y), X = Y.
                 Q(X, Y) :- QSourceTwo(X, Y).
                 Query(X, Y) :- P(X, Y), Q(X, Y).

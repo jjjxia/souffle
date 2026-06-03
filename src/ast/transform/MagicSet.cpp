@@ -799,6 +799,14 @@ bool hasInputRelations(TranslationUnit& translationUnit) {
     return false;
 }
 
+OrderedQualifiedNameSet getRelationNames(const Program& program) {
+    OrderedQualifiedNameSet result;
+    for (const auto* relation : program.getRelations()) {
+        result.insert(relation->getQualifiedName());
+    }
+    return result;
+}
+
 std::map<std::string, double> getProfileCardinalities(TranslationUnit& translationUnit) {
     std::map<std::string, double> result;
     if (!translationUnit.global().config().has("auto-schedule")) return result;
@@ -857,6 +865,43 @@ public:
             total = addPlanCost(total, clauseEstimate->work);
         }
         return ProgramEstimate{total, materializedCardinality};
+    }
+
+    std::optional<double> estimateAdornmentWithGraph(
+            const QualifiedName& name, std::size_t arity, const std::string& adornmentMarker) const {
+        assert((adornmentMarker.empty() || adornmentMarker.length() == arity) &&
+                "adornment marker should correspond to relation arity");
+
+        const auto cardinalities = inferCardinalities();
+        if (!cardinalities.has_value()) return std::nullopt;
+        const auto relationGraphs = inferRelationGraphs(*cardinalities);
+        if (!relationGraphs.has_value()) return std::nullopt;
+
+        const auto relationGraph = relationGraphs->find(name);
+        if (relationGraph == relationGraphs->end()) return std::nullopt;
+
+        auto boundGraph = relationGraph->second;
+        for (std::size_t i = 0; i < adornmentMarker.length(); i++) {
+            if (adornmentMarker[i] == 'b') boundGraph.selectConstantEquality(std::to_string(i));
+        }
+        return boundGraph.estimateSize();
+    }
+
+    std::optional<double> estimateAccessInContext(const Atom& atom, const Clause& clause,
+            const Atom* headMagicAtom, const std::vector<const Atom*>& context) const {
+        const auto cardinalities = inferCardinalities();
+        if (!cardinalities.has_value()) return std::nullopt;
+        const auto relationGraphs = inferRelationGraphs(*cardinalities);
+        if (!relationGraphs.has_value()) return std::nullopt;
+
+        BindingStore variableBindings(&clause);
+        if (headMagicAtom != nullptr) {
+            visit(*headMagicAtom,
+                    [&](const ast::Variable& var) { variableBindings.bindVariableWeakly(var.getName()); });
+        }
+        visit(context,
+                [&](const ast::Variable& var) { variableBindings.bindVariableStrongly(var.getName()); });
+        return estimateAccess(atom, variableBindings, *cardinalities, &*relationGraphs);
     }
 
 private:
@@ -1974,11 +2019,31 @@ std::string AdornDatabaseTransformer::projectBoundVariables(
     }
 
     const MagicSetSipsCostModel costModel(program);
+    const auto relationNames = getRelationNames(program);
+    const MagicSetProgramCostModel graphCostModel(program, relationNames, {});
+    auto estimateAdornment = [&](const std::string& marker) {
+        auto estimate = costModel.estimateAdornment(relName, marker.length(), marker);
+        const auto graphEstimate =
+                graphCostModel.estimateAdornmentWithGraph(relName, marker.length(), marker);
+        if (graphEstimate.has_value()) {
+            estimate = std::min(estimate.value_or(*graphEstimate), *graphEstimate);
+        }
+        return estimate;
+    };
+    auto hasBindingSensitiveEstimate = [&](const std::string& marker) {
+        if (costModel.hasBindingSensitiveAdornmentEstimate(relName, marker.length(), marker)) return true;
+        const auto estimate = graphCostModel.estimateAdornmentWithGraph(relName, marker.length(), marker);
+        if (!estimate.has_value()) return false;
+        const std::string freeMarker(marker.length(), 'f');
+        const auto freeEstimate =
+                graphCostModel.estimateAdornmentWithGraph(relName, freeMarker.length(), freeMarker);
+        return freeEstimate.has_value() && (*freeEstimate <= 1 || *estimate < *freeEstimate);
+    };
+
     bool changed = true;
     while (changed) {
         changed = false;
-        const auto currentEstimate =
-                costModel.estimateAdornment(relName, projectedAdornment.length(), projectedAdornment);
+        const auto currentEstimate = estimateAdornment(projectedAdornment);
         if (!currentEstimate.has_value()) break;
 
         for (std::size_t i = 0; i < projectedAdornment.length(); i++) {
@@ -1986,12 +2051,9 @@ std::string AdornDatabaseTransformer::projectBoundVariables(
 
             auto candidateAdornment = projectedAdornment;
             candidateAdornment[i] = 'f';
-            const auto candidateEstimate =
-                    costModel.estimateAdornment(relName, candidateAdornment.length(), candidateAdornment);
-            const bool bindingSensitive = costModel.hasBindingSensitiveAdornmentEstimate(
-                                                  relName, projectedAdornment.length(), projectedAdornment) ||
-                                          costModel.hasBindingSensitiveAdornmentEstimate(
-                                                  relName, candidateAdornment.length(), candidateAdornment);
+            const auto candidateEstimate = estimateAdornment(candidateAdornment);
+            const bool bindingSensitive = hasBindingSensitiveEstimate(projectedAdornment) ||
+                                          hasBindingSensitiveEstimate(candidateAdornment);
             if (bindingSensitive && candidateEstimate.has_value() && *candidateEstimate <= *currentEstimate) {
                 projectedAdornment = std::move(candidateAdornment);
                 changed = true;
@@ -2514,6 +2576,8 @@ std::vector<const Atom*> MagicSetCoreTransformer::selectConstrainingAtoms(const 
         const std::vector<const Atom*>& predecessors,
         const std::vector<const BinaryConstraint*> eqConstraints) {
     const MagicSetSipsCostModel costModel(program);
+    const auto relationNames = getRelationNames(program);
+    const MagicSetProgramCostModel graphCostModel(program, relationNames, {});
     const auto magicAtom = createMagicAtom(atom);
     std::vector<const Atom*> staticallyNecessaryAtoms;
 
@@ -2573,7 +2637,13 @@ std::vector<const Atom*> MagicSetCoreTransformer::selectConstrainingAtoms(const 
         }
         visit(context,
                 [&](const ast::Variable& var) { variableBindings.bindVariableStrongly(var.getName()); });
-        return costModel.estimate(*atom, variableBindings).cardinality;
+        auto estimate = costModel.estimate(*atom, variableBindings).cardinality;
+        const auto graphEstimate =
+                graphCostModel.estimateAccessInContext(*atom, *clause, headMagicAtom, context);
+        if (graphEstimate.has_value()) {
+            estimate = std::min(estimate.value_or(*graphEstimate), *graphEstimate);
+        }
+        return estimate;
     };
 
     // Walk the potential magic set from left to right. Previously selected

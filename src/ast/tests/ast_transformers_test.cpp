@@ -789,6 +789,8 @@ TEST(Transformers, MagicSetAvoidsCartesianDemandForPartiallyBoundAtom) {
     DebugReport debugReport(glb);
     Own<TranslationUnit> tu = ParserDriver::parseTranslationUnit(glb,
             R"(
+                .pragma "magic-cost-fallback" "off"
+
                 .decl Demand(X:number)
                 .decl Small(Z:number)
                 .decl Edge(X:number, Z:number)
@@ -820,6 +822,8 @@ TEST(Transformers, MagicSetAvoidsCartesianDemandForInitiallyFreeRule) {
     DebugReport debugReport(glb);
     Own<TranslationUnit> tu = ParserDriver::parseTranslationUnit(glb,
             R"(
+                .pragma "magic-cost-fallback" "off"
+
                 .decl Candidate(X:number)
                 .decl Source(A:number, B:number, X:number)
                 .decl Mul(A:number, B:number, X:number)
@@ -854,6 +858,8 @@ TEST(Transformers, MagicSetOmitsProvablyRedundantFactPredecessors) {
     DebugReport debugReport(glb);
     Own<TranslationUnit> tu = ParserDriver::parseTranslationUnit(glb,
             R"(
+                .pragma "magic-cost-fallback" "off"
+
                 .decl Noise(N:number)
                 .decl Source(X:number)
                 .decl TargetSource(X:number)
@@ -924,6 +930,8 @@ TEST(Transformers, MagicSetRetainsStrongBindingPredecessorsForFunctorDemand) {
     DebugReport debugReport(glb);
     Own<TranslationUnit> tu = ParserDriver::parseTranslationUnit(glb,
             R"(
+                .pragma "magic-cost-fallback" "off"
+
                 .decl Seed(X:number)
                 .decl Valid(X:number)
                 .decl Gen(X:number)
@@ -1161,6 +1169,44 @@ TEST(Transformers, MagicSetFallsBackWhenRecursiveDemandPlanCannotBeEstimated) {
     EXPECT_EQ(nullptr, program.getRelation(qn("@neglabel.prod")));
 }
 
+TEST(Transformers, MagicSetFallsBackForUnannotatedPrimeStyleProgram) {
+    Global glb;
+    glb.config().set("magic-transform", "*");
+    ErrorReport errorReport;
+    DebugReport debugReport(glb);
+    Own<TranslationUnit> tu = ParserDriver::parseTranslationUnit(glb,
+            R"(
+                .decl nat(x:number)
+                .decl prime(x:number)
+                .decl succ(a:number, b:number)
+                .decl add(a:number, b:number, r:number)
+                .decl mul(a:number, b:number, r:number)
+                .decl candidate(x:number)
+                .decl prod(x:number)
+
+                nat(0).
+                nat(x + 1) :- nat(x), x < 10.
+                succ(a, b) :- nat(a), nat(b), b = a + 1.
+                add(a, 0, a) :- nat(a).
+                add(a, b, r) :- succ(pb, b), add(a, pb, pr), succ(pr, r).
+                mul(a, 0, 0) :- nat(a).
+                mul(a, b, r) :- succ(pb, b), mul(a, pb, pr), add(a, pr, r).
+                candidate(x) :- nat(x), x != 0, x != 1.
+                prod(x) :- candidate(a), candidate(b), mul(a, b, x).
+                prime(x) :- candidate(x), !prod(x).
+
+                .output prime
+            )",
+            errorReport, debugReport);
+
+    mk<MagicSetTransformer>()->apply(*tu);
+    const auto& program = tu->getProgram();
+
+    EXPECT_NE(nullptr, program.getRelation(qn("mul")));
+    EXPECT_EQ(nullptr, program.getRelation(qn("@magic.@poscopy_1.mul.{bff}")));
+    EXPECT_EQ(nullptr, program.getRelation(qn("@neglabel.prod")));
+}
+
 TEST(Transformers, MagicSetRetainsPredecessorsConnectedByEquality) {
     Global glb;
     glb.config().set("magic-transform", "*");
@@ -1168,6 +1214,8 @@ TEST(Transformers, MagicSetRetainsPredecessorsConnectedByEquality) {
     DebugReport debugReport(glb);
     Own<TranslationUnit> tu = ParserDriver::parseTranslationUnit(glb,
             R"(
+                .pragma "magic-cost-fallback" "off"
+
                 .decl Source(X:number)
                 .decl TargetSource(Y:number)
                 .decl Target(Y:number)
@@ -1231,6 +1279,8 @@ TEST(Transformers, MagicSetProjectsGuaranteedEqualDemandFields) {
     DebugReport debugReport(glb);
     Own<TranslationUnit> tu = ParserDriver::parseTranslationUnit(glb,
             R"(
+                .pragma "magic-cost-fallback" "off"
+
                 .decl P(X:number, Y:number)
                 .decl QSource(X:number, Y:number)
                 .decl Q(X:number, Y:number)
@@ -1400,6 +1450,8 @@ TEST(Transformers, MagicSetRetainsDemandFieldsWithoutGuaranteedEquality) {
     DebugReport debugReport(glb);
     Own<TranslationUnit> tu = ParserDriver::parseTranslationUnit(glb,
             R"(
+                .pragma "magic-cost-fallback" "off"
+
                 .decl P(X:number, Y:number)
                 .decl QSourceOne(X:number, Y:number)
                 .decl QSourceTwo(X:number, Y:number)

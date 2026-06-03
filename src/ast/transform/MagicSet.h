@@ -155,11 +155,14 @@ private:
  *      (3) AdornDatabaseTransformer, to annotate information flow
  *      (4) MagicSetCoreTransformer, to perform the core magifying transformation
  *
- * If cardinality information is available, the transformer compares the
- * estimated cost of the source program with the estimated cost of the
- * magic-transformed program and keeps the source program when the magic plan
- * appears more expensive. This cost fallback is deliberately outside the core
- * transformation: it only decides whether to accept the transformed program.
+ * Unless explicitly disabled, the transformer compares the estimated cost of
+ * the source program with the estimated cost of the magic-transformed program
+ * and keeps the source program when the magic plan appears more expensive. If
+ * no estimate can be derived, it keeps the old magic-set behaviour for input
+ * databases without statistics, but falls back for closed programs or programs
+ * with partial cost statistics. This cost fallback is deliberately outside the
+ * core transformation: it only decides whether to accept the transformed
+ * program.
  */
 class MagicSetTransformer : public PipelineTransformer {
 public:

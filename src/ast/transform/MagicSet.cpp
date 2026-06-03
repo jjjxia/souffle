@@ -435,6 +435,14 @@ bool hasAnnotatedCostStatistics(const Program& program) {
     return false;
 }
 
+bool hasInputRelations(TranslationUnit& translationUnit) {
+    const auto& ioTypes = translationUnit.getAnalysis<analysis::IOTypeAnalysis>();
+    for (const auto* relation : translationUnit.getProgram().getRelations()) {
+        if (ioTypes.isInput(relation)) return true;
+    }
+    return false;
+}
+
 std::map<std::string, double> getProfileCardinalities(TranslationUnit& translationUnit) {
     std::map<std::string, double> result;
     if (!translationUnit.global().config().has("auto-schedule")) return result;
@@ -894,8 +902,7 @@ bool MagicSetTransformer::transform(TranslationUnit& translationUnit) {
 
     const auto& program = translationUnit.getProgram();
     const auto profileCardinalities = getProfileCardinalities(translationUnit);
-    if (costFallbackDisabled(program) ||
-            (!hasAnnotatedCostStatistics(program) && profileCardinalities.empty())) {
+    if (costFallbackDisabled(program)) {
         return PipelineTransformer::transform(translationUnit);
     }
 
@@ -906,7 +913,13 @@ bool MagicSetTransformer::transform(TranslationUnit& translationUnit) {
     auto sourceProgram = clone(program);
     const auto sourceCost =
             MagicSetProgramCostModel(*sourceProgram, sourceRelations, profileCardinalities).estimate();
-    if (!sourceCost.has_value()) return false;
+    if (!sourceCost.has_value()) {
+        if (hasAnnotatedCostStatistics(program) || !profileCardinalities.empty() ||
+                !hasInputRelations(translationUnit)) {
+            return false;
+        }
+        return PipelineTransformer::transform(translationUnit);
+    }
     const bool changed = PipelineTransformer::transform(translationUnit);
     if (!changed) return changed;
 

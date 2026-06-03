@@ -62,6 +62,220 @@ using NegativeLabellingTransformer =
 using PositiveLabellingTransformer =
         MagicSetTransformer::LabelDatabaseTransformer::PositiveLabellingTransformer;
 
+MagicSetCostGraph::Edge MagicSetCostGraph::edge(std::string from, std::string to) {
+    return {std::move(from), std::move(to)};
+}
+
+void MagicSetCostGraph::setColumnSize(std::string field, double size) {
+    if (!std::isfinite(size) || size < 0) return;
+    columnSizes[std::move(field)] = size;
+}
+
+std::optional<double> MagicSetCostGraph::getColumnSize(const std::string& field) const {
+    const auto it = columnSizes.find(field);
+    if (it == columnSizes.end()) return std::nullopt;
+    return it->second;
+}
+
+void MagicSetCostGraph::addRawDependency(Edge edge, double fanout) {
+    if (!std::isfinite(fanout) || fanout < 0) return;
+    const auto it = dependencies.find(edge);
+    if (it == dependencies.end()) {
+        dependencies[std::move(edge)] = fanout;
+    } else {
+        it->second = std::min(it->second, fanout);
+    }
+}
+
+void MagicSetCostGraph::addDependency(std::string from, std::string to, double fanout) {
+    addRawDependency(edge(std::move(from), std::move(to)), fanout);
+}
+
+std::optional<double> MagicSetCostGraph::getDependency(const std::string& from, const std::string& to) const {
+    const auto it = dependencies.find(edge(from, to));
+    if (it == dependencies.end()) return std::nullopt;
+    return it->second;
+}
+
+void MagicSetCostGraph::selectFieldEquality(const std::string& lhs, const std::string& rhs) {
+    equalities.insert(edge(lhs, rhs));
+    equalities.insert(edge(rhs, lhs));
+    addDependency(lhs, rhs, 1);
+    addDependency(rhs, lhs, 1);
+
+    const auto lhsSize = getColumnSize(lhs);
+    const auto rhsSize = getColumnSize(rhs);
+    if (lhsSize.has_value() && rhsSize.has_value()) {
+        const auto equalitySize = std::min(*lhsSize, *rhsSize);
+        columnSizes[lhs] = equalitySize;
+        columnSizes[rhs] = equalitySize;
+    }
+}
+
+void MagicSetCostGraph::selectConstantEquality(const std::string& field) {
+    columnSizes[field] = 1;
+}
+
+bool MagicSetCostGraph::hasField(const std::string& field) const {
+    return columnSizes.find(field) != columnSizes.end();
+}
+
+std::set<std::string> MagicSetCostGraph::getFields() const {
+    std::set<std::string> fields;
+    for (const auto& [field, _] : columnSizes)
+        fields.insert(field);
+    return fields;
+}
+
+std::optional<double> MagicSetCostGraph::estimateSize() const {
+    if (columnSizes.empty()) return 1;
+
+    std::optional<double> best;
+    for (const auto& [root, rootSize] : columnSizes) {
+        std::set<std::string> visited;
+        std::vector<std::pair<std::string, double>> worklist{{root, rootSize}};
+        visited.insert(root);
+        double estimate = rootSize;
+
+        while (!worklist.empty()) {
+            const auto [field, fieldEstimate] = worklist.back();
+            worklist.pop_back();
+            for (const auto& [dependency, fanout] : dependencies) {
+                if (dependency.first != field || visited.count(dependency.second) != 0) continue;
+                const auto nextEstimate = fieldEstimate * fanout;
+                estimate *= fanout;
+                visited.insert(dependency.second);
+                worklist.push_back({dependency.second, nextEstimate});
+            }
+        }
+
+        bool complete = true;
+        for (const auto& [field, size] : columnSizes) {
+            if (visited.count(field) != 0) continue;
+            complete = false;
+            estimate *= size;
+        }
+        if (complete || !best.has_value()) {
+            best = std::min(best.value_or(estimate), estimate);
+        }
+    }
+    return best;
+}
+
+MagicSetCostGraph MagicSetCostGraph::intersection(
+        const MagicSetCostGraph& lhs, const MagicSetCostGraph& rhs) {
+    MagicSetCostGraph result;
+
+    auto fields = lhs.getFields();
+    const auto rhsFields = rhs.getFields();
+    fields.insert(rhsFields.begin(), rhsFields.end());
+    for (const auto& field : fields) {
+        const auto lhsSize = lhs.getColumnSize(field);
+        const auto rhsSize = rhs.getColumnSize(field);
+        if (lhsSize.has_value() && rhsSize.has_value()) {
+            result.setColumnSize(field, std::min(*lhsSize, *rhsSize));
+        } else if (lhsSize.has_value()) {
+            result.setColumnSize(field, *lhsSize);
+        } else if (rhsSize.has_value()) {
+            result.setColumnSize(field, *rhsSize);
+        }
+    }
+
+    for (const auto& [dependency, fanout] : lhs.dependencies)
+        result.addRawDependency(dependency, fanout);
+    for (const auto& [dependency, fanout] : rhs.dependencies)
+        result.addRawDependency(dependency, fanout);
+    result.equalities = lhs.equalities;
+    result.equalities.insert(rhs.equalities.begin(), rhs.equalities.end());
+    return result;
+}
+
+MagicSetCostGraph MagicSetCostGraph::setUnion(const MagicSetCostGraph& lhs, const MagicSetCostGraph& rhs) {
+    MagicSetCostGraph result;
+
+    auto fields = lhs.getFields();
+    const auto rhsFields = rhs.getFields();
+    fields.insert(rhsFields.begin(), rhsFields.end());
+    for (const auto& field : fields) {
+        result.setColumnSize(
+                field, lhs.getColumnSize(field).value_or(0) + rhs.getColumnSize(field).value_or(0));
+    }
+
+    std::set<Edge> edges;
+    for (const auto& [dependency, _] : lhs.dependencies)
+        edges.insert(dependency);
+    for (const auto& [dependency, _] : rhs.dependencies)
+        edges.insert(dependency);
+    for (const auto& dependency : edges) {
+        const auto lhsFanout = lhs.getDependency(dependency.first, dependency.second);
+        const auto rhsFanout = rhs.getDependency(dependency.first, dependency.second);
+        if (!lhsFanout.has_value() || !rhsFanout.has_value()) continue;
+
+        const auto lhsDomain = lhs.getColumnSize(dependency.first).value_or(0);
+        const auto rhsDomain = rhs.getColumnSize(dependency.first).value_or(0);
+        const auto totalDomain = lhsDomain + rhsDomain;
+        if (totalDomain == 0) continue;
+        result.addDependency(dependency.first, dependency.second,
+                (lhsDomain / totalDomain) * *lhsFanout + (rhsDomain / totalDomain) * *rhsFanout);
+    }
+
+    for (const auto& equality : lhs.equalities) {
+        if (rhs.equalities.count(equality) != 0) result.equalities.insert(equality);
+    }
+    return result;
+}
+
+MagicSetCostGraph MagicSetCostGraph::cartesianProduct(
+        const MagicSetCostGraph& lhs, const MagicSetCostGraph& rhs) {
+    MagicSetCostGraph result = lhs;
+    for (const auto& [field, size] : rhs.columnSizes)
+        result.setColumnSize(field, size);
+    for (const auto& [dependency, fanout] : rhs.dependencies)
+        result.addRawDependency(dependency, fanout);
+    result.equalities.insert(rhs.equalities.begin(), rhs.equalities.end());
+    return result;
+}
+
+MagicSetCostGraph MagicSetCostGraph::project(const std::set<std::string>& fields) const {
+    MagicSetCostGraph result;
+    for (const auto& field : fields) {
+        const auto size = getColumnSize(field);
+        if (size.has_value()) result.setColumnSize(field, *size);
+    }
+
+    std::map<Edge, double> best = dependencies;
+    for (const auto& [field, _] : columnSizes) {
+        best[edge(field, field)] = 1;
+    }
+    for (const auto& [via, _] : columnSizes) {
+        for (const auto& [from, _fromSize] : columnSizes) {
+            const auto first = best.find(edge(from, via));
+            if (first == best.end()) continue;
+            for (const auto& [to, _toSize] : columnSizes) {
+                const auto second = best.find(edge(via, to));
+                if (second == best.end()) continue;
+                const auto candidate = first->second * second->second;
+                const auto direct = best.find(edge(from, to));
+                if (direct == best.end() || candidate < direct->second) {
+                    best[edge(from, to)] = candidate;
+                }
+            }
+        }
+    }
+
+    for (const auto& [dependency, fanout] : best) {
+        if (dependency.first == dependency.second) continue;
+        if (fields.count(dependency.first) == 0 || fields.count(dependency.second) == 0) continue;
+        result.addRawDependency(dependency, fanout);
+    }
+    for (const auto& equality : equalities) {
+        if (fields.count(equality.first) != 0 && fields.count(equality.second) != 0) {
+            result.equalities.insert(equality);
+        }
+    }
+    return result;
+}
+
 MagicSetSipsCostModel::MagicSetSipsCostModel(
         const Program& program, std::map<std::string, double> relationCardinalities)
         : program(program), externalCardinalities(std::move(relationCardinalities)) {

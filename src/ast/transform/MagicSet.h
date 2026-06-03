@@ -45,6 +45,54 @@ class TranslationUnit;
 namespace souffle::ast::transform {
 
 /**
+ * Dependency-graph abstract domain used by the magic-set cost model.
+ *
+ * The graph tracks an upper bound for the number of distinct values in each
+ * field, and directed dependencies X -> Y labelled with the average fanout of
+ * Y values for each X value. These operations mirror the relation-algebra
+ * cases used by cost-aware magic-set planning.
+ */
+class MagicSetCostGraph {
+public:
+    void setColumnSize(std::string field, double size);
+
+    std::optional<double> getColumnSize(const std::string& field) const;
+
+    void addDependency(std::string from, std::string to, double fanout);
+
+    std::optional<double> getDependency(const std::string& from, const std::string& to) const;
+
+    void selectFieldEquality(const std::string& lhs, const std::string& rhs);
+
+    void selectConstantEquality(const std::string& field);
+
+    bool hasField(const std::string& field) const;
+
+    std::set<std::string> getFields() const;
+
+    std::optional<double> estimateSize() const;
+
+    static MagicSetCostGraph intersection(const MagicSetCostGraph& lhs, const MagicSetCostGraph& rhs);
+
+    static MagicSetCostGraph setUnion(const MagicSetCostGraph& lhs, const MagicSetCostGraph& rhs);
+
+    static MagicSetCostGraph cartesianProduct(const MagicSetCostGraph& lhs, const MagicSetCostGraph& rhs);
+
+    MagicSetCostGraph project(const std::set<std::string>& fields) const;
+
+private:
+    using Edge = std::pair<std::string, std::string>;
+
+    static Edge edge(std::string from, std::string to);
+
+    void addRawDependency(Edge edge, double fanout);
+
+    std::map<std::string, double> columnSizes;
+    std::map<Edge, double> dependencies;
+    std::set<Edge> equalities;
+};
+
+/**
  * Cardinality estimates for one SIPS planning step.
  *
  * Unknown estimates deliberately remain unknown. The planner can use exact

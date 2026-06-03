@@ -34,6 +34,7 @@
 #include "reports/ErrorReport.h"
 #include "souffle/utility/ContainerUtil.h"
 #include "souffle/utility/StringUtil.h"
+#include <cmath>
 #include <map>
 #include <memory>
 #include <set>
@@ -45,6 +46,90 @@ using namespace analysis;
 
 QualifiedName qn(std::string_view s) {
     return QualifiedName::fromString(s);
+}
+
+bool approxEqual(double lhs, double rhs) {
+    return std::abs(lhs - rhs) < 1.0e-9;
+}
+
+TEST(Transformers, MagicSetCostGraphIntersectionKeepsTighterBounds) {
+    MagicSetCostGraph lhs;
+    lhs.setColumnSize("X", 100);
+    lhs.setColumnSize("Y", 1000);
+    lhs.addDependency("X", "Y", 10);
+
+    MagicSetCostGraph rhs;
+    rhs.setColumnSize("X", 40);
+    rhs.setColumnSize("Y", 1200);
+    rhs.addDependency("X", "Y", 3);
+
+    const auto result = MagicSetCostGraph::intersection(lhs, rhs);
+
+    EXPECT_EQ(40, *result.getColumnSize("X"));
+    EXPECT_EQ(1000, *result.getColumnSize("Y"));
+    EXPECT_EQ(3, *result.getDependency("X", "Y"));
+}
+
+TEST(Transformers, MagicSetCostGraphUnionWeightsSharedDependencies) {
+    MagicSetCostGraph lhs;
+    lhs.setColumnSize("X", 100);
+    lhs.setColumnSize("Y", 1000);
+    lhs.addDependency("X", "Y", 10);
+
+    MagicSetCostGraph rhs;
+    rhs.setColumnSize("X", 10);
+    rhs.setColumnSize("Y", 10);
+    rhs.addDependency("X", "Y", 1);
+
+    const auto result = MagicSetCostGraph::setUnion(lhs, rhs);
+
+    EXPECT_EQ(110, *result.getColumnSize("X"));
+    EXPECT_EQ(1010, *result.getColumnSize("Y"));
+    EXPECT_TRUE(approxEqual((100.0 / 110.0) * 10 + (10.0 / 110.0), *result.getDependency("X", "Y")));
+}
+
+TEST(Transformers, MagicSetCostGraphProjectionPreservesTransitiveDependencies) {
+    MagicSetCostGraph graph;
+    graph.setColumnSize("X", 100);
+    graph.setColumnSize("Y", 1000);
+    graph.setColumnSize("Z", 2000);
+    graph.addDependency("X", "Y", 10);
+    graph.addDependency("Y", "Z", 2);
+
+    const auto result = graph.project({"X", "Z"});
+
+    EXPECT_TRUE(result.hasField("X"));
+    EXPECT_TRUE(result.hasField("Z"));
+    EXPECT_FALSE(result.hasField("Y"));
+    EXPECT_EQ(20, *result.getDependency("X", "Z"));
+}
+
+TEST(Transformers, MagicSetCostGraphSelectionsConstrainColumns) {
+    MagicSetCostGraph graph;
+    graph.setColumnSize("X", 100);
+    graph.setColumnSize("Y", 40);
+
+    graph.selectFieldEquality("X", "Y");
+    graph.selectConstantEquality("Y");
+
+    EXPECT_EQ(40, *graph.getColumnSize("X"));
+    EXPECT_EQ(1, *graph.getColumnSize("Y"));
+    EXPECT_EQ(1, *graph.getDependency("X", "Y"));
+    EXPECT_EQ(1, *graph.getDependency("Y", "X"));
+}
+
+TEST(Transformers, MagicSetCostGraphCartesianProductKeepsIndependentFields) {
+    MagicSetCostGraph lhs;
+    lhs.setColumnSize("X", 10);
+
+    MagicSetCostGraph rhs;
+    rhs.setColumnSize("Y", 20);
+
+    const auto result = MagicSetCostGraph::cartesianProduct(lhs, rhs);
+
+    EXPECT_EQ(10, *result.getColumnSize("X"));
+    EXPECT_EQ(20, *result.getColumnSize("Y"));
+    EXPECT_EQ(200, *result.estimateSize());
 }
 
 TEST(Transformers, GroundTermPropagation) {

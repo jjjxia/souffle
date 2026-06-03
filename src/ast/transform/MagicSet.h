@@ -86,6 +86,9 @@ public:
 
     static MagicSetCostGraph conjunction(const MagicSetCostGraph& lhs, const MagicSetCostGraph& rhs);
 
+    static MagicSetCostGraph widen(
+            const MagicSetCostGraph& previous, const MagicSetCostGraph& next, double limit);
+
     MagicSetCostGraph project(const std::set<std::string>& fields) const;
 
 private:

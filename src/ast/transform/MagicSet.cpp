@@ -275,6 +275,55 @@ MagicSetCostGraph MagicSetCostGraph::conjunction(const MagicSetCostGraph& lhs, c
     return result;
 }
 
+MagicSetCostGraph MagicSetCostGraph::widen(
+        const MagicSetCostGraph& previous, const MagicSetCostGraph& next, double limit) {
+    MagicSetCostGraph result;
+    const auto wideningLimit = std::isfinite(limit) && limit >= 0 ? limit : 1.0e18;
+
+    auto fields = previous.getFields();
+    const auto nextFields = next.getFields();
+    fields.insert(nextFields.begin(), nextFields.end());
+    for (const auto& field : fields) {
+        const auto previousSize = previous.getColumnSize(field);
+        const auto nextSize = next.getColumnSize(field);
+        if (!nextSize.has_value()) {
+            if (previousSize.has_value()) result.setColumnSize(field, *previousSize);
+        } else if (!previousSize.has_value() || *nextSize <= *previousSize) {
+            result.setColumnSize(field, *nextSize);
+        } else {
+            result.setColumnSize(field, wideningLimit);
+        }
+    }
+
+    std::set<Edge> edges;
+    for (const auto& [dependency, _] : previous.dependencies)
+        edges.insert(dependency);
+    for (const auto& [dependency, _] : next.dependencies)
+        edges.insert(dependency);
+    for (const auto& dependency : edges) {
+        const auto previousFanout = previous.getDependency(dependency.first, dependency.second);
+        const auto nextFanout = next.getDependency(dependency.first, dependency.second);
+        if (!nextFanout.has_value()) {
+            if (previousFanout.has_value()) result.addRawDependency(dependency, *previousFanout);
+        } else if (!previousFanout.has_value() || *nextFanout <= *previousFanout) {
+            result.addRawDependency(dependency, *nextFanout);
+        } else {
+            result.addRawDependency(dependency, wideningLimit);
+        }
+    }
+
+    result.equalities = next.equalities;
+    if (previous.cardinalityCap.has_value() && next.cardinalityCap.has_value() &&
+            *next.cardinalityCap > *previous.cardinalityCap) {
+        result.setCardinalityCap(wideningLimit);
+    } else if (next.cardinalityCap.has_value()) {
+        result.setCardinalityCap(*next.cardinalityCap);
+    } else if (previous.cardinalityCap.has_value()) {
+        result.setCardinalityCap(*previous.cardinalityCap);
+    }
+    return result;
+}
+
 MagicSetCostGraph MagicSetCostGraph::project(const std::set<std::string>& fields) const {
     MagicSetCostGraph result;
     for (const auto& field : fields) {

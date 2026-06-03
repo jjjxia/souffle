@@ -179,6 +179,27 @@ TEST(Transformers, MagicSetCostGraphConjunctionUsesSharedVariables) {
     EXPECT_EQ(1000, *body.project({"X", "Y"}).estimateSize());
 }
 
+TEST(Transformers, MagicSetCostGraphWideningBoundsGrowingSummaries) {
+    MagicSetCostGraph previous;
+    previous.setColumnSize("X", 10);
+    previous.setColumnSize("Y", 20);
+    previous.addDependency("X", "Y", 2);
+    previous.setCardinalityCap(30);
+
+    MagicSetCostGraph next;
+    next.setColumnSize("X", 100);
+    next.setColumnSize("Y", 10);
+    next.addDependency("X", "Y", 5);
+    next.setCardinalityCap(300);
+
+    const auto widened = MagicSetCostGraph::widen(previous, next, 128);
+
+    EXPECT_EQ(128, *widened.getColumnSize("X"));
+    EXPECT_EQ(10, *widened.getColumnSize("Y"));
+    EXPECT_EQ(128, *widened.getDependency("X", "Y"));
+    EXPECT_EQ(128, *widened.getCardinalityCap());
+}
+
 TEST(Transformers, GroundTermPropagation) {
     Global glb;
     ErrorReport errorReport;

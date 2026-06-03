@@ -828,28 +828,37 @@ public:
         double materializedCardinality;
     };
 
+    struct ClauseEstimate {
+        double outputCardinality;
+        double work;
+    };
+
+    using Cardinalities = OrderedQualifiedNameMap<double>;
+    using RelationGraphs = OrderedQualifiedNameMap<MagicSetCostGraph>;
+
+    struct CostState {
+        Cardinalities cardinalities;
+        RelationGraphs relationGraphs;
+    };
+
     MagicSetProgramCostModel(const Program& program, const OrderedQualifiedNameSet& sourceRelations,
             std::map<std::string, double> relationCardinalities)
             : program(program), sourceRelations(sourceRelations),
               atomCostModel(program, std::move(relationCardinalities)) {}
 
     std::optional<ProgramEstimate> estimate() const {
-        auto cardinalities = inferCardinalities();
-        if (!cardinalities.has_value()) {
-            return std::nullopt;
-        }
-        auto relationGraphs = inferRelationGraphs(*cardinalities);
-        if (!relationGraphs.has_value()) {
+        const auto* costState = getCostState();
+        if (costState == nullptr) {
             return std::nullopt;
         }
 
         double materializedCardinality = 0;
         for (const auto* relation : program.getRelations()) {
-            const auto cardinality = cardinalities->find(relation->getQualifiedName());
-            if (cardinality == cardinalities->end()) return std::nullopt;
+            const auto cardinality = costState->cardinalities.find(relation->getQualifiedName());
+            if (cardinality == costState->cardinalities.end()) return std::nullopt;
             double relationCardinality = cardinality->second;
-            const auto relationGraph = relationGraphs->find(relation->getQualifiedName());
-            if (relationGraph != relationGraphs->end()) {
+            const auto relationGraph = costState->relationGraphs.find(relation->getQualifiedName());
+            if (relationGraph != costState->relationGraphs.end()) {
                 const auto graphEstimate = relationGraph->second.estimateSize();
                 if (graphEstimate.has_value()) {
                     relationCardinality = std::min(relationCardinality, *graphEstimate);
@@ -860,7 +869,8 @@ public:
 
         double total = 0;
         for (const auto* clause : program.getClauses()) {
-            const auto clauseEstimate = estimateClause(*clause, *cardinalities, &*relationGraphs);
+            const auto clauseEstimate =
+                    estimateClause(*clause, costState->cardinalities, &costState->relationGraphs);
             if (!clauseEstimate.has_value()) return std::nullopt;
             total = addPlanCost(total, clauseEstimate->work);
         }
@@ -872,13 +882,11 @@ public:
         assert((adornmentMarker.empty() || adornmentMarker.length() == arity) &&
                 "adornment marker should correspond to relation arity");
 
-        const auto cardinalities = inferCardinalities();
-        if (!cardinalities.has_value()) return std::nullopt;
-        const auto relationGraphs = inferRelationGraphs(*cardinalities);
-        if (!relationGraphs.has_value()) return std::nullopt;
+        const auto* costState = getCostState();
+        if (costState == nullptr) return std::nullopt;
 
-        const auto relationGraph = relationGraphs->find(name);
-        if (relationGraph == relationGraphs->end()) return std::nullopt;
+        const auto relationGraph = costState->relationGraphs.find(name);
+        if (relationGraph == costState->relationGraphs.end()) return std::nullopt;
 
         auto boundGraph = relationGraph->second;
         for (std::size_t i = 0; i < adornmentMarker.length(); i++) {
@@ -889,10 +897,8 @@ public:
 
     std::optional<double> estimateAccessInContext(const Atom& atom, const Clause& clause,
             const Atom* headMagicAtom, const std::vector<const Atom*>& context) const {
-        const auto cardinalities = inferCardinalities();
-        if (!cardinalities.has_value()) return std::nullopt;
-        const auto relationGraphs = inferRelationGraphs(*cardinalities);
-        if (!relationGraphs.has_value()) return std::nullopt;
+        const auto* costState = getCostState();
+        if (costState == nullptr) return std::nullopt;
 
         BindingStore variableBindings(&clause);
         if (headMagicAtom != nullptr) {
@@ -901,17 +907,21 @@ public:
         }
         visit(context,
                 [&](const ast::Variable& var) { variableBindings.bindVariableStrongly(var.getName()); });
-        return estimateAccess(atom, variableBindings, *cardinalities, &*relationGraphs);
+        return estimateAccess(atom, variableBindings, costState->cardinalities, &costState->relationGraphs);
     }
 
 private:
-    struct ClauseEstimate {
-        double outputCardinality;
-        double work;
-    };
+    const CostState* getCostState() const {
+        if (cachedCostState.has_value()) return &*cachedCostState;
 
-    using Cardinalities = OrderedQualifiedNameMap<double>;
-    using RelationGraphs = OrderedQualifiedNameMap<MagicSetCostGraph>;
+        auto cardinalities = inferCardinalities();
+        if (!cardinalities.has_value()) return nullptr;
+        auto relationGraphs = inferRelationGraphs(*cardinalities);
+        if (!relationGraphs.has_value()) return nullptr;
+
+        cachedCostState = CostState{std::move(*cardinalities), std::move(*relationGraphs)};
+        return &*cachedCostState;
+    }
 
     std::optional<double> estimateAccess(const Atom& atom, const BindingStore& bindings,
             const Cardinalities& cardinalities, const RelationGraphs* relationGraphs = nullptr) const {
@@ -1287,6 +1297,7 @@ private:
     const Program& program;
     const OrderedQualifiedNameSet& sourceRelations;
     const MagicSetSipsCostModel atomCostModel;
+    mutable std::optional<CostState> cachedCostState;
 };
 }  // namespace
 

@@ -324,6 +324,40 @@ MagicSetCostGraph MagicSetCostGraph::widen(
     return result;
 }
 
+MagicSetCostGraph MagicSetCostGraph::renameFields(const std::map<std::string, std::string>& fieldMap) const {
+    MagicSetCostGraph result;
+    auto rename = [&](const std::string& field) {
+        const auto it = fieldMap.find(field);
+        return it == fieldMap.end() ? field : it->second;
+    };
+
+    for (const auto& [field, size] : columnSizes) {
+        const auto renamedField = rename(field);
+        const auto existing = result.columnSizes.find(renamedField);
+        if (existing == result.columnSizes.end()) {
+            result.setColumnSize(renamedField, size);
+        } else {
+            existing->second = std::min(existing->second, size);
+        }
+    }
+
+    for (const auto& [dependency, fanout] : dependencies) {
+        const auto from = rename(dependency.first);
+        const auto to = rename(dependency.second);
+        if (from == to) continue;
+        result.addDependency(from, to, fanout);
+    }
+
+    for (const auto& equality : equalities) {
+        const auto lhs = rename(equality.first);
+        const auto rhs = rename(equality.second);
+        if (lhs == rhs) continue;
+        result.selectFieldEquality(lhs, rhs);
+    }
+    if (cardinalityCap.has_value()) result.setCardinalityCap(*cardinalityCap);
+    return result;
+}
+
 MagicSetCostGraph MagicSetCostGraph::project(const std::set<std::string>& fields) const {
     MagicSetCostGraph result;
     for (const auto& field : fields) {

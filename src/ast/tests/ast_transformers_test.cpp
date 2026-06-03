@@ -200,6 +200,29 @@ TEST(Transformers, MagicSetCostGraphWideningBoundsGrowingSummaries) {
     EXPECT_EQ(128, *widened.getCardinalityCap());
 }
 
+TEST(Transformers, MagicSetCostGraphRenameFieldsInstantiatesRelationSummaries) {
+    MagicSetCostGraph graph;
+    graph.setColumnSize("0", 100);
+    graph.setColumnSize("1", 20);
+    graph.addDependency("0", "1", 2);
+    graph.setCardinalityCap(50);
+
+    const auto renamed = graph.renameFields({{"0", "X"}, {"1", "Y"}});
+
+    EXPECT_TRUE(renamed.hasField("X"));
+    EXPECT_TRUE(renamed.hasField("Y"));
+    EXPECT_FALSE(renamed.hasField("0"));
+    EXPECT_FALSE(renamed.hasField("1"));
+    EXPECT_EQ(100, *renamed.getColumnSize("X"));
+    EXPECT_EQ(20, *renamed.getColumnSize("Y"));
+    EXPECT_EQ(2, *renamed.getDependency("X", "Y"));
+    EXPECT_EQ(50, *renamed.getCardinalityCap());
+
+    const auto merged = graph.renameFields({{"0", "X"}, {"1", "X"}});
+    EXPECT_EQ(20, *merged.getColumnSize("X"));
+    EXPECT_FALSE(merged.getDependency("X", "X").has_value());
+}
+
 TEST(Transformers, GroundTermPropagation) {
     Global glb;
     ErrorReport errorReport;

@@ -89,6 +89,8 @@ public:
     static MagicSetCostGraph widen(
             const MagicSetCostGraph& previous, const MagicSetCostGraph& next, double limit);
 
+    MagicSetCostGraph renameFields(const std::map<std::string, std::string>& fieldMap) const;
+
     MagicSetCostGraph project(const std::set<std::string>& fields) const;
 
 private:

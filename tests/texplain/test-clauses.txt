@@ -1,0 +1,4 @@
+2 test.dl [6:1-6:9] node(1).
+4 test.dl [8:1-8:9] node(3).
+3 test.dl [7:1-7:9] node(2).
+1 test.dl [10:1-10:58] link(x,y,z) :-  node(x),  node(y),  node(z),  x < y,  y < z.

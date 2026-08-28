@@ -1,0 +1,42 @@
+// Manual reproducer for a magic-set demand-relation explosion.
+//
+// Run with -m '*' to enable the magic-set transformation. The range is kept at
+// 200 so that transformed AST, transformed RAM, and profile output can be
+// inspected without waiting for the original range of 500.
+
+// The search range.
+.decl nat(x:number)
+
+// The primes within the range.
+.decl prime(x:number)
+
+// Auxiliary relations.
+.decl succ(a:number, b:number)
+.decl add(a:number, b:number, r:number)
+.decl mul(a:number, b:number, r:number)
+
+.decl candidate(x:number)
+.decl prod(x:number)
+
+// Build the search range.
+nat(0).
+nat(x + 1) :- nat(x), x < 200.
+
+// Build successor, addition, and multiplication relations.
+succ(a, b) :- nat(a), nat(b), b = a + 1.
+
+add(a, 0, a) :- nat(a).
+add(a, b, r) :- succ(pb, b), add(a, pb, pr), succ(pr, r).
+
+mul(a, 0, 0) :- nat(a).
+mul(a, b, r) :- succ(pb, b), mul(a, pb, pr), add(a, pr, r).
+
+// Compute prime numbers.
+candidate(x) :- nat(x), x != 0, x != 1.
+
+// This rule triggers the expensive magic mul.{bbf} demand relation.
+prod(x) :- candidate(a), candidate(b), mul(a, b, x).
+
+prime(x) :- candidate(x), !prod(x).
+
+.output prime

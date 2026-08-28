@@ -1,0 +1,10 @@
+.decl node(x: number)
+
+.decl link(x: number, y: number, z: number)
+.output link
+
+node(1).
+node(2).
+node(3).
+
+link(x, y, z) :- node(x), node(y), node(z), x < y, y < z.

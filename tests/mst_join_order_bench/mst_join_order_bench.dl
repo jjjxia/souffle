@@ -1,0 +1,22 @@
+.decl Demand(x:number)
+.input Demand
+
+.decl Small(z:number)
+.input Small
+
+.decl Edge(x:number, z:number)
+.input Edge
+
+.decl Extra(x:number, z:number)
+.input Extra
+
+.decl Big(x:number, z:number)
+Big(x, z) :- Edge(x, z).
+Big(x, z) :- Extra(x, z).
+
+.decl R(x:number, z:number)
+R(x, z) :- Small(z), Big(x, z).
+
+.decl Query(z:number)
+Query(z) :- Demand(x), R(x, z).
+.output Query
